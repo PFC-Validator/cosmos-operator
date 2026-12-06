@@ -1,14 +1,23 @@
 package controllers
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
 
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
+	"github.com/bryanlabs/cosmos-operator/internal/fullnode"
 	"github.com/bryanlabs/cosmos-operator/internal/kube"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 // The controllers package had no tests. These cover the reconcile cadence knob, including the
@@ -40,6 +49,50 @@ func TestWithReconcilePeriod(t *testing.T) {
 		)
 		require.Equal(t, 30*time.Second, r.reconcilePeriod)
 	})
+}
+
+func TestTenantPolicyRejectsBeforeCreatingChildren(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, cosmosv1.AddToScheme(scheme))
+
+	crd := &cosmosv1.CosmosFullNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "tenant-node", Namespace: "tenant", Generation: 7},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(crd).WithObjects(crd).Build()
+	recorder := record.NewFakeRecorder(10)
+	r := NewFullNode(
+		c,
+		recorder,
+		fullnode.NewStatusClient(c),
+		nil,
+		WithSpecValidator(func(*cosmosv1.CosmosFullNode) error { return errors.New("forbidden escape hatch") }),
+		WithManagedWorkloadRBAC(false),
+	)
+
+	result, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(crd)})
+	require.NoError(t, err)
+	require.Equal(t, stopResult, result)
+
+	var got cosmosv1.CosmosFullNode
+	require.NoError(t, c.Get(context.Background(), client.ObjectKeyFromObject(crd), &got))
+	require.Equal(t, int64(7), got.Status.ObservedGeneration)
+	require.Equal(t, cosmosv1.FullNodePhaseError, got.Status.Phase)
+	require.Contains(t, *got.Status.StatusMessage, "forbidden escape hatch")
+
+	assertEmpty := func(list client.ObjectList) { require.NoError(t, c.List(context.Background(), list)) }
+	var pods corev1.PodList
+	assertEmpty(&pods)
+	require.Empty(t, pods.Items)
+	var services corev1.ServiceList
+	assertEmpty(&services)
+	require.Empty(t, services.Items)
+	var pvcs corev1.PersistentVolumeClaimList
+	assertEmpty(&pvcs)
+	require.Empty(t, pvcs.Items)
+	var secrets corev1.SecretList
+	assertEmpty(&secrets)
+	require.Empty(t, secrets.Items)
 }
 
 // resultWithErr decides whether a failed reconcile is retried or parked for a human. Getting it

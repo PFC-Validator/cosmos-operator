@@ -80,10 +80,19 @@ func VersionCheckCmd(scheme *runtime.Scheme) *cobra.Command {
 			// operator deployment's OPERATOR_KIND env, so the default scheme
 			// would fetch the wrong kind and panic with not-found.
 			crScheme := scheme
-			if len(thisPod.OwnerReferences) > 0 && thisPod.OwnerReferences[0].Kind == cosmosv1.CanaryCosmosFullNodeKind {
-				crScheme = runtime.NewScheme()
-				if err = cosmosv1.CanaryAddToScheme(crScheme); err != nil {
-					panic(fmt.Errorf("failed to build canary scheme: %w", err))
+			if len(thisPod.OwnerReferences) > 0 {
+				ownerKind := thisPod.OwnerReferences[0].Kind
+				if ownerKind == cosmosv1.CanaryCosmosFullNodeKind || ownerKind == cosmosv1.TenantCosmosFullNodeKind {
+					crScheme = runtime.NewScheme()
+					var schemeErr error
+					if ownerKind == cosmosv1.CanaryCosmosFullNodeKind {
+						schemeErr = cosmosv1.CanaryAddToScheme(crScheme)
+					} else {
+						schemeErr = cosmosv1.TenantAddToScheme(crScheme)
+					}
+					if schemeErr != nil {
+						panic(fmt.Errorf("failed to build %s scheme: %w", ownerKind, schemeErr))
+					}
 				}
 			}
 
