@@ -87,6 +87,15 @@ func TestPolicyAcceptsRestrictedRehearsal(t *testing.T) {
 	require.NoError(t, testPolicy().Validate(validCR()))
 }
 
+func TestPolicyAcceptsTaggedDigestReference(t *testing.T) {
+	crd := validCR()
+	crd.Spec.PodTemplate.Image = "ghcr.io/pfc-validator/terrad:v3.1.0" + digest
+	require.NoError(t, testPolicy().Validate(crd))
+
+	crd.Spec.PodTemplate.Image = "ghcr.io/pfc-validator/terrad-evil:v3.1.0" + digest
+	require.ErrorContains(t, testPolicy().Validate(crd), `repository "ghcr.io/pfc-validator/terrad-evil" is not allowed`)
+}
+
 func TestFromEnvFailsClosed(t *testing.T) {
 	values := map[string]string{
 		"OPERATOR_NAMESPACE":                "pledgeway-rehearsal",

@@ -224,8 +224,14 @@ func (p Policy) rejectImage(image, field string, violations *[]string) {
 		*violations = append(*violations, field+" must be pinned by a lowercase sha256 digest")
 		return
 	}
-	if _, ok := p.AllowedImageRepositories[parts[0]]; !ok {
-		*violations = append(*violations, fmt.Sprintf("%s repository %q is not allowed", field, parts[0]))
+	// A digest reference may carry a tag ("repo:tag@sha256:..."). The runtime ignores
+	// the tag when a digest is present, so match the allowlist on the bare repository.
+	repo := parts[0]
+	if colon := strings.LastIndex(repo, ":"); colon > strings.LastIndex(repo, "/") {
+		repo = repo[:colon]
+	}
+	if _, ok := p.AllowedImageRepositories[repo]; !ok {
+		*violations = append(*violations, fmt.Sprintf("%s repository %q is not allowed", field, repo))
 	}
 }
 

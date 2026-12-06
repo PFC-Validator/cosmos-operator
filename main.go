@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	opcmd "github.com/bryanlabs/cosmos-operator/cmd"
@@ -224,7 +225,13 @@ func startManager(cmd *cobra.Command, args []string) error {
 	// Version-check containers are pulled from the same repository as the operator itself, so
 	// discover where this image came from. Without this, a fork publishing under its own
 	// repository serves managed pods an image tag that does not exist.
-	fullnode.SetOperatorImage(discoverOperatorImage(ctx, mgr.GetAPIReader()))
+	operatorImage := discoverOperatorImage(ctx, mgr.GetAPIReader())
+	if tenantMode() && !strings.Contains(operatorImage, "@sha256:") {
+		// Tenant version-check containers carry an API token and reuse this image; a
+		// movable tag would let whoever controls the tag run code with that token.
+		return fmt.Errorf("tenant mode requires the manager container image to be pinned by digest; discovered %q", operatorImage)
+	}
+	fullnode.SetOperatorImage(operatorImage)
 
 	// CacheController which fetches CometBFT status in the background.
 	httpClient := &http.Client{Timeout: 30 * time.Second}

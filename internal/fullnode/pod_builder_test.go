@@ -920,6 +920,24 @@ func TestResolveOperatorImage(t *testing.T) {
 		t.Setenv("OPERATOR_IMAGE_REPO", "ghcr.io/explicit/pin")
 		require.True(t, strings.HasPrefix(resolveOperatorImage(nil), "ghcr.io/explicit/pin:"))
 	})
+
+	t.Run("tenant mode keeps the digest pin even when the env var is set", func(t *testing.T) {
+		reset()
+		t.Setenv("OPERATOR_KIND", cosmosv1.TenantCosmosFullNodeKind)
+		t.Setenv("OPERATOR_IMAGE_REPO", "ghcr.io/explicit/pin")
+		SetOperatorImage(pinned)
+		require.Equal(t, pinned, resolveOperatorImage(nil))
+
+		crd := defaultCRD()
+		crd.Spec.ChainSpec.Versions = []cosmosv1.ChainVersion{{UpgradeHeight: 1, Image: "busybox:v2"}}
+		pod, err := NewPodBuilder(&crd).WithOrdinal(0).Build()
+		require.NoError(t, err)
+		for _, c := range append(append([]corev1.Container{}, pod.Spec.InitContainers...), pod.Spec.Containers...) {
+			if c.Name == "version-check" || c.Name == "version-check-interval" {
+				require.Equal(t, pinned, c.Image, c.Name)
+			}
+		}
+	})
 }
 
 func TestRepoFromImageRef(t *testing.T) {

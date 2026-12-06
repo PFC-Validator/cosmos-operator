@@ -508,6 +508,14 @@ func resolveOperatorImage(crd *cosmosv1.CosmosFullNode) string {
 	if crd != nil && crd.Spec.InjectedImages != nil && crd.Spec.InjectedImages.Operator != nil {
 		return *crd.Spec.InjectedImages.Operator
 	}
+	if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
+		// Version-check containers hold the projected API token, so in tenant mode they
+		// must run the exact digest the manager runs, never a movable repo:tag. The
+		// manager refuses to start in tenant mode without a digest-pinned image.
+		if ref, ok := discoveredOperatorImageRef.Load().(string); ok {
+			return ref
+		}
+	}
 	repo := os.Getenv("OPERATOR_IMAGE_REPO")
 	if repo == "" {
 		if ref, ok := discoveredOperatorImageRef.Load().(string); ok {
