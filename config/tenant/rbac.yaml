@@ -23,6 +23,9 @@ rules:
 - apiGroups: ["cosmos.strange.love"]
   resources: ["tenantcosmosfullnodes/status"]
   verbs: ["get", "update", "patch"]
+- apiGroups: ["cosmos.strange.love"]
+  resources: ["tenantcosmosfullnodes/finalizers"]
+  verbs: ["update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
