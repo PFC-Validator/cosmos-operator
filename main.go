@@ -27,6 +27,7 @@ import (
 	"github.com/bryanlabs/cosmos-operator/controllers"
 	"github.com/bryanlabs/cosmos-operator/internal/cosmos"
 	"github.com/bryanlabs/cosmos-operator/internal/fullnode"
+	"github.com/bryanlabs/cosmos-operator/internal/tenantpolicy"
 	"github.com/bryanlabs/cosmos-operator/internal/version"
 	"github.com/go-logr/zapr"
 	"github.com/pkg/profile"
@@ -65,12 +66,14 @@ func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(snapshotv1.AddToScheme(scheme))
 
-	// Canary mode: register the same Go types under the CanaryCosmosFullNode
-	// kind so this operator manages only canary CRs and can run alongside an
-	// operator managing CosmosFullNode objects. See CanaryAddToScheme.
-	if os.Getenv("OPERATOR_KIND") == cosmosv1.CanaryCosmosFullNodeKind {
+	// Alternate modes register the same Go types under a distinct kind so each
+	// manager watches and writes only its own resources.
+	switch os.Getenv("OPERATOR_KIND") {
+	case cosmosv1.CanaryCosmosFullNodeKind:
 		utilruntime.Must(cosmosv1.CanaryAddToScheme(scheme))
-	} else {
+	case cosmosv1.TenantCosmosFullNodeKind:
+		utilruntime.Must(cosmosv1.TenantAddToScheme(scheme))
+	default:
 		utilruntime.Must(cosmosv1.AddToScheme(scheme))
 	}
 	utilruntime.Must(cosmosv1alpha1.AddToScheme(scheme))
@@ -81,6 +84,14 @@ func init() {
 func canaryMode() bool {
 	return os.Getenv("OPERATOR_KIND") == cosmosv1.CanaryCosmosFullNodeKind
 }
+
+// tenantMode reports whether the manager is the restricted, namespace-scoped
+// tenant controller.
+func tenantMode() bool {
+	return os.Getenv("OPERATOR_KIND") == cosmosv1.TenantCosmosFullNodeKind
+}
+
+func namespaceScopedMode() bool { return canaryMode() || tenantMode() }
 
 func main() {
 	root := rootCmd()
@@ -148,6 +159,13 @@ func rootCmd() *cobra.Command {
 }
 
 func startManager(cmd *cobra.Command, args []string) error {
+	switch kind := os.Getenv("OPERATOR_KIND"); kind {
+	case "", cosmosv1.CosmosFullNodeController, cosmosv1.CanaryCosmosFullNodeKind, cosmosv1.TenantCosmosFullNodeKind:
+		// Supported modes. Empty retains the historical production behavior.
+	default:
+		return fmt.Errorf("unsupported OPERATOR_KIND %q", kind)
+	}
+
 	logger := opcmd.ZapLogger(logLevel, logFormat)
 	defer func() { _ = logger.Sync() }()
 	ctrl.SetLogger(zapr.NewLogger(logger))
@@ -182,11 +200,14 @@ func startManager(cmd *cobra.Command, args []string) error {
 		// after the manager stops then its usage might be unsafe.
 		// LeaderElectionReleaseOnCancel: true,
 	}
-	// Canary mode walls the manager into a single namespace: the informer
+	// Alternate-kind modes wall the manager into a single namespace: the informer
 	// cache never lists outside it, so namespaced RBAC (a Role instead of a
 	// ClusterRole) is sufficient and the blast radius is one namespace.
-	if canaryMode() {
+	if namespaceScopedMode() {
 		ns := os.Getenv("OPERATOR_NAMESPACE")
+		if tenantMode() && ns == "" {
+			return fmt.Errorf("OPERATOR_NAMESPACE is required in tenant mode")
+		}
 		if ns == "" {
 			ns = "cosmos-canary"
 		}
@@ -221,33 +242,46 @@ func startManager(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("unable to create CosmosCache controller: %w", err)
 	}
 
-	// The primary controller for CosmosFullNode.
+	fullNodeOpts := []controllers.FullNodeOption{controllers.WithReconcilePeriod(reconcilePeriod)}
+	if tenantMode() {
+		policy, policyErr := tenantpolicy.FromEnv()
+		if policyErr != nil {
+			return fmt.Errorf("invalid tenant policy: %w", policyErr)
+		}
+		fullNodeOpts = append(fullNodeOpts,
+			controllers.WithSpecValidator(policy.Validate),
+			controllers.WithManagedWorkloadRBAC(false),
+		)
+	}
+
+	// The primary controller for the registered fullnode kind.
 	if err = controllers.NewFullNode(
 		mgr.GetClient(),
-		mgr.GetEventRecorderFor(cosmosv1.CosmosFullNodeController),
+		mgr.GetEventRecorderFor(cosmosv1.ManagedFullNodeKind()),
 		statusClient,
 		cacheController,
-		controllers.WithReconcilePeriod(reconcilePeriod),
+		fullNodeOpts...,
 	).SetupWithManager(ctx, mgr); err != nil {
 		return fmt.Errorf("unable to create CosmosFullNode controller: %w", err)
 	}
 
 	// An ancillary controller that supports CosmosFullNode.
-	if err = controllers.NewSelfHealing(
-		mgr.GetClient(),
-		mgr.GetEventRecorderFor(cosmosv1.SelfHealingController),
-		statusClient,
-		httpClient,
-		cacheController,
-	).SetupWithManager(ctx, mgr); err != nil {
-		return fmt.Errorf("unable to create SelfHealing controller: %w", err)
+	if !tenantMode() {
+		if err = controllers.NewSelfHealing(
+			mgr.GetClient(),
+			mgr.GetEventRecorderFor(cosmosv1.SelfHealingController),
+			statusClient,
+			httpClient,
+			cacheController,
+		).SetupWithManager(ctx, mgr); err != nil {
+			return fmt.Errorf("unable to create SelfHealing controller: %w", err)
+		}
 	}
 
-	// Canary mode registers only the fullnode reconcile path. StatefulJobs and
-	// ScheduledVolumeSnapshots watch alpha kinds cluster-wide and are not part
-	// of what the canary validates.
-	if canaryMode() {
-		setupLog.Info("canary mode: managing CanaryCosmosFullNode only; StatefulJob and ScheduledVolumeSnapshot controllers disabled")
+	// Namespace-scoped modes omit the cluster-wide alpha controllers.
+	if namespaceScopedMode() {
+		setupLog.Info("namespace-scoped mode: managing one alternate fullnode kind; cluster-wide controllers disabled",
+			"kind", cosmosv1.ManagedFullNodeKind(), "tenantPolicy", tenantMode())
 	} else {
 		// Test for presence of VolumeSnapshot CRD.
 		snapshotErr := controllers.IndexVolumeSnapshots(ctx, mgr)

@@ -55,6 +55,8 @@ type CosmosFullNodeReconciler struct {
 	serviceAccountControl     fullnode.ServiceAccountControl
 	clusterRoleControl        fullnode.RoleControl
 	clusterRoleBindingControl fullnode.RoleBindingControl
+	specValidator             func(*cosmosv1.CosmosFullNode) error
+	manageWorkloadRBAC        bool
 
 	// reconcilePeriod is how often a healthy fullnode is polled for consensus state. Every poll
 	// writes status, and every status write wakes the reconciler again, so this value sets the
@@ -77,6 +79,19 @@ func WithReconcilePeriod(d time.Duration) FullNodeOption {
 			r.reconcilePeriod = d
 		}
 	}
+}
+
+// WithSpecValidator installs a fail-closed policy check that runs before any
+// child resource is created or updated.
+func WithSpecValidator(validator func(*cosmosv1.CosmosFullNode) error) FullNodeOption {
+	return func(r *CosmosFullNodeReconciler) { r.specValidator = validator }
+}
+
+// WithManagedWorkloadRBAC controls whether the reconciler creates a
+// ServiceAccount, Role and RoleBinding for each full node. Tenant mode uses a
+// platform-provisioned runtime ServiceAccount and must never manage RBAC.
+func WithManagedWorkloadRBAC(enabled bool) FullNodeOption {
+	return func(r *CosmosFullNodeReconciler) { r.manageWorkloadRBAC = enabled }
 }
 
 // NewFullNode returns a valid CosmosFullNode controller.
@@ -104,6 +119,7 @@ func NewFullNode(
 		clusterRoleControl:        fullnode.NewRoleControl(client),
 		clusterRoleBindingControl: fullnode.NewRoleBindingControl(client),
 		reconcilePeriod:           defaultReconcilePeriod,
+		manageWorkloadRBAC:        true,
 	}
 	for _, opt := range opts {
 		opt(r)
@@ -147,11 +163,23 @@ func (r *CosmosFullNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	fullnode.ResetStatus(crd)
 
-	syncInfo := fullnode.SyncInfoStatus(ctx, crd, r.cacheController)
+	syncInfo := map[string]*cosmosv1.SyncInfoPodStatus{}
 
 	pvcStatusChanges := fullnode.PVCStatusChanges{}
 
-	defer r.updateStatus(ctx, crd, syncInfo, &pvcStatusChanges)
+	defer func() { r.updateStatus(ctx, crd, syncInfo, &pvcStatusChanges) }()
+
+	if r.specValidator != nil {
+		if err := r.specValidator(crd); err != nil {
+			message := fmt.Sprintf("Tenant policy rejected spec: %v", err)
+			crd.Status.Phase = cosmosv1.FullNodePhaseError
+			crd.Status.StatusMessage = ptr(message)
+			reporter.RecordError("TenantPolicyRejected", err)
+			return stopResult, nil
+		}
+	}
+
+	syncInfo = fullnode.SyncInfoStatus(ctx, crd, r.cacheController)
 
 	errs := &kube.ReconcileErrors{}
 
@@ -188,22 +216,17 @@ func (r *CosmosFullNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		errs.Append(err)
 	}
 
-	// Reconcile service accounts.
-	err = r.serviceAccountControl.Reconcile(ctx, reporter, crd)
-	if err != nil {
-		errs.Append(err)
-	}
-
-	// Reconcile cluster roles.
-	err = r.clusterRoleControl.Reconcile(ctx, reporter, crd)
-	if err != nil {
-		errs.Append(err)
-	}
-
-	// Reconcile cluster role bindings.
-	err = r.clusterRoleBindingControl.Reconcile(ctx, reporter, crd)
-	if err != nil {
-		errs.Append(err)
+	if r.manageWorkloadRBAC {
+		// Reconcile the workload ServiceAccount, Role and RoleBinding.
+		if err = r.serviceAccountControl.Reconcile(ctx, reporter, crd); err != nil {
+			errs.Append(err)
+		}
+		if err = r.clusterRoleControl.Reconcile(ctx, reporter, crd); err != nil {
+			errs.Append(err)
+		}
+		if err = r.clusterRoleBindingControl.Reconcile(ctx, reporter, crd); err != nil {
+			errs.Append(err)
+		}
 	}
 
 	// Reconcile pods.
@@ -288,12 +311,13 @@ func (r *CosmosFullNodeReconciler) updateStatus(
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *CosmosFullNodeReconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
+	managedKind := cosmosv1.ManagedFullNodeKind()
 	// Index pods.
 	err := mgr.GetFieldIndexer().IndexField(
 		ctx,
 		&corev1.Pod{},
 		controllerOwnerField,
-		kube.IndexOwner[*corev1.Pod](cosmosv1.CosmosFullNodeController),
+		kube.IndexOwner[*corev1.Pod](managedKind),
 	)
 	if err != nil {
 		return fmt.Errorf("pod index field %s: %w", controllerOwnerField, err)
@@ -304,7 +328,7 @@ func (r *CosmosFullNodeReconciler) SetupWithManager(ctx context.Context, mgr ctr
 		ctx,
 		&corev1.PersistentVolumeClaim{},
 		controllerOwnerField,
-		kube.IndexOwner[*corev1.PersistentVolumeClaim](cosmosv1.CosmosFullNodeController),
+		kube.IndexOwner[*corev1.PersistentVolumeClaim](managedKind),
 	)
 	if err != nil {
 		return fmt.Errorf("pvc index field %s: %w", controllerOwnerField, err)
@@ -315,7 +339,7 @@ func (r *CosmosFullNodeReconciler) SetupWithManager(ctx context.Context, mgr ctr
 		ctx,
 		&corev1.ConfigMap{},
 		controllerOwnerField,
-		kube.IndexOwner[*corev1.ConfigMap](cosmosv1.CosmosFullNodeController),
+		kube.IndexOwner[*corev1.ConfigMap](managedKind),
 	)
 	if err != nil {
 		return fmt.Errorf("configmap index field %s: %w", controllerOwnerField, err)
@@ -326,7 +350,7 @@ func (r *CosmosFullNodeReconciler) SetupWithManager(ctx context.Context, mgr ctr
 		ctx,
 		&corev1.Service{},
 		controllerOwnerField,
-		kube.IndexOwner[*corev1.Service](cosmosv1.CosmosFullNodeController),
+		kube.IndexOwner[*corev1.Service](managedKind),
 	)
 	if err != nil {
 		return fmt.Errorf("service index field %s: %w", controllerOwnerField, err)
@@ -337,14 +361,14 @@ func (r *CosmosFullNodeReconciler) SetupWithManager(ctx context.Context, mgr ctr
 		ctx,
 		&corev1.Secret{},
 		controllerOwnerField,
-		kube.IndexOwner[*corev1.Secret](cosmosv1.CosmosFullNodeController),
+		kube.IndexOwner[*corev1.Secret](managedKind),
 	)
 	if err != nil {
 		return fmt.Errorf("secret index field %s: %w", controllerOwnerField, err)
 	}
 
 	cbuilder := ctrl.NewControllerManagedBy(mgr).
-		Named(cosmosv1.CosmosFullNodeController).
+		Named(managedKind).
 		For(&cosmosv1.CosmosFullNode{})
 
 	// Watch for delete events for certain resources.

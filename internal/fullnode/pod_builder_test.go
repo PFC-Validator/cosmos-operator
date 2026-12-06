@@ -51,8 +51,6 @@ func defaultCRD() cosmosv1.CosmosFullNode {
 }
 
 func TestPodBuilder(t *testing.T) {
-	t.Parallel()
-
 	t.Run("happy path - critical fields", func(t *testing.T) {
 		crd := defaultCRD()
 		builder := NewPodBuilder(&crd)
@@ -771,6 +769,48 @@ gaiad start --home /home/operator/cosmos`
 		require.Equal(t, "new-init", pod2.Spec.InitContainers[2].Name)
 		require.Equal(t, "new-init:latest", pod2.Spec.InitContainers[2].Image)
 	})
+}
+
+func TestTenantPodTokenIsolation(t *testing.T) {
+	t.Setenv("OPERATOR_KIND", cosmosv1.TenantCosmosFullNodeKind)
+	crd := defaultCRD()
+	crd.Spec.ChainSpec.Versions = []cosmosv1.ChainVersion{{UpgradeHeight: 1, Image: "busybox:v2"}}
+
+	pod, err := NewPodBuilder(&crd).WithOrdinal(0).Build()
+	require.NoError(t, err)
+	require.NotNil(t, pod.Spec.AutomountServiceAccountToken)
+	require.False(t, *pod.Spec.AutomountServiceAccountToken)
+
+	assertNoToken := func(container corev1.Container) {
+		for _, mount := range container.VolumeMounts {
+			require.NotEqual(t, volTenantAPI, mount.Name, container.Name)
+		}
+	}
+	assertNoToken(pod.Spec.Containers[0]) // untrusted chain binary
+	assertNoToken(pod.Spec.Containers[1]) // healthcheck needs no API access
+	for _, container := range append(append([]corev1.Container{}, pod.Spec.InitContainers...), pod.Spec.Containers...) {
+		require.NotNil(t, container.SecurityContext, container.Name)
+		require.False(t, *container.SecurityContext.AllowPrivilegeEscalation, container.Name)
+		require.False(t, *container.SecurityContext.Privileged, container.Name)
+		require.True(t, *container.SecurityContext.RunAsNonRoot, container.Name)
+		require.Equal(t, []corev1.Capability{"ALL"}, container.SecurityContext.Capabilities.Drop, container.Name)
+	}
+	for _, initContainer := range pod.Spec.InitContainers {
+		if initContainer.Name == "version-check" {
+			require.Contains(t, initContainer.VolumeMounts, tenantAPIVolumeMount())
+		} else {
+			assertNoToken(initContainer)
+		}
+		if initContainer.Name == "genesis-init" || initContainer.Name == "addrbook-init" || initContainer.Name == "config-merge" {
+			require.Equal(t, tenantInfraToolImage, initContainer.Image)
+		}
+	}
+	require.Contains(t, pod.Spec.Containers[2].VolumeMounts, tenantAPIVolumeMount())
+
+	volume, ok := lo.Find(pod.Spec.Volumes, func(volume corev1.Volume) bool { return volume.Name == volTenantAPI })
+	require.True(t, ok)
+	require.NotNil(t, volume.Projected)
+	require.Len(t, volume.Projected.Sources, 3)
 }
 
 func TestChainHomeDir(t *testing.T) {

@@ -219,9 +219,30 @@ func (b PodBuilder) Build() (*corev1.Pod, error) {
 			pod.Spec.NodeSelector = o.NodeSelector
 		}
 	}
+	if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
+		hardenTenantContainers(pod)
+	}
 
 	kube.NormalizeMetadata(&pod.ObjectMeta)
 	return pod, nil
+}
+
+func hardenTenantContainers(pod *corev1.Pod) {
+	harden := func(container *corev1.Container) {
+		if container.SecurityContext == nil {
+			container.SecurityContext = &corev1.SecurityContext{}
+		}
+		container.SecurityContext.AllowPrivilegeEscalation = ptr(false)
+		container.SecurityContext.Privileged = ptr(false)
+		container.SecurityContext.RunAsNonRoot = ptr(true)
+		container.SecurityContext.Capabilities = &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}
+	}
+	for i := range pod.Spec.InitContainers {
+		harden(&pod.Spec.InitContainers[i])
+	}
+	for i := range pod.Spec.Containers {
+		harden(&pod.Spec.Containers[i])
+	}
 }
 
 const (
@@ -230,6 +251,7 @@ const (
 	volConfig    = "vol-config"     // Overlay items from ConfigMap.
 	volNodeKey   = "vol-node-key"   // Node key (p2p identity) projected from a Secret.
 	volSystemTmp = "vol-system-tmp" // Necessary for statesync or else you may see the error: ERR State sync failed err="failed to create chunk queue: unable to create temp dir for state sync chunks: stat /tmp: no such file or directory" module=statesync
+	volTenantAPI = "vol-tenant-kube-api"
 )
 
 // WithOrdinal updates adds name and other metadata to the pod using "ordinal" which is the pod's
@@ -292,6 +314,13 @@ func (b PodBuilder) WithOrdinal(ordinal int32) PodBuilder {
 			},
 		},
 	}
+	if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
+		// The untrusted chain container must not receive the runtime
+		// ServiceAccount token. Only the operator-owned version-check
+		// containers need it to read the CR and patch upgrade height.
+		pod.Spec.AutomountServiceAccountToken = ptr(false)
+		pod.Spec.Volumes = append(pod.Spec.Volumes, tenantAPIVolume())
+	}
 
 	// Mounts required by all containers.
 	mounts := []corev1.VolumeMount{
@@ -305,6 +334,9 @@ func (b PodBuilder) WithOrdinal(ordinal int32) PodBuilder {
 			{Name: volConfig, MountPath: tmpConfigDir},
 			{Name: volNodeKey, MountPath: nodeKeyDir},
 		}...)
+		if pod.Spec.InitContainers[i].Name == "version-check" && cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
+			pod.Spec.InitContainers[i].VolumeMounts = append(pod.Spec.InitContainers[i].VolumeMounts, tenantAPIVolumeMount())
+		}
 	}
 
 	// At this point, guaranteed to have at least 2 containers.
@@ -315,20 +347,59 @@ func (b PodBuilder) WithOrdinal(ordinal int32) PodBuilder {
 	}
 	if len(pod.Spec.Containers) > 2 {
 		pod.Spec.Containers[2].VolumeMounts = mounts
+		if pod.Spec.Containers[2].Name == "version-check-interval" && cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
+			pod.Spec.Containers[2].VolumeMounts = append(pod.Spec.Containers[2].VolumeMounts, tenantAPIVolumeMount())
+		}
 	}
 
 	b.pod = pod
 	return b
 }
 
+func tenantAPIVolume() corev1.Volume {
+	return corev1.Volume{
+		Name: volTenantAPI,
+		VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
+			DefaultMode: ptr(int32(0440)),
+			Sources: []corev1.VolumeProjection{
+				{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token", ExpirationSeconds: ptr(int64(3600))}},
+				{ConfigMap: &corev1.ConfigMapProjection{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "kube-root-ca.crt"},
+					Items:                []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
+				}},
+				{
+					DownwardAPI: &corev1.DownwardAPIProjection{
+						Items: []corev1.DownwardAPIVolumeFile{
+							{
+								Path: "namespace",
+								FieldRef: &corev1.ObjectFieldSelector{
+									APIVersion: "v1",
+									FieldPath:  "metadata.namespace",
+								},
+							},
+						},
+					},
+				},
+			},
+		}},
+	}
+}
+
+func tenantAPIVolumeMount() corev1.VolumeMount {
+	return corev1.VolumeMount{
+		Name:      volTenantAPI,
+		MountPath: "/var/run/secrets/kubernetes.io/serviceaccount",
+		ReadOnly:  true,
+	}
+}
+
 const (
-	workDir      = "/home/operator"
-	tmpDir       = workDir + "/.tmp"
-	tmpConfigDir = workDir + "/.config"
-	nodeKeyDir   = workDir + "/.node-key"
-	// Pinned by digest so a reschedule can never pull different code. Bump the tag and digest
-	// together, taking the digest from `crane digest`.
-	infraToolImage = "ghcr.io/pfc-validator/infra-toolkit:v0.2.2"
+	workDir              = "/home/operator"
+	tmpDir               = workDir + "/.tmp"
+	tmpConfigDir         = workDir + "/.config"
+	nodeKeyDir           = workDir + "/.node-key"
+	infraToolImage       = "ghcr.io/pfc-validator/infra-toolkit:v0.2.2"
+	tenantInfraToolImage = "ghcr.io/pfc-validator/infra-toolkit:v0.2.2@sha256:9ab4c2ad938527d4c10a08bd7e12aa1ac9903431425373560f2840f90ab93da0"
 
 	// Necessary for statesync
 	systemTmpDir = "/tmp"
@@ -359,6 +430,11 @@ func envVars(crd *cosmosv1.CosmosFullNode) []corev1.EnvVar {
 func resolveInfraToolImage(crd *cosmosv1.CosmosFullNode) string {
 	if crd != nil && crd.Spec.InjectedImages != nil && crd.Spec.InjectedImages.InfraToolkit != nil {
 		return *crd.Spec.InjectedImages.InfraToolkit
+	}
+	if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
+		// Tenant policy forbids per-CR image injection, so the platform-owned
+		// helper is immutable as well as outside tenant control.
+		return tenantInfraToolImage
 	}
 	return infraToolImage
 }

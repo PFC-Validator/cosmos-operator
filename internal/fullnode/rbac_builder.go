@@ -1,8 +1,6 @@
 package fullnode
 
 import (
-	"os"
-
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
 	"github.com/bryanlabs/cosmos-operator/internal/diff"
 	"github.com/bryanlabs/cosmos-operator/internal/kube"
@@ -12,15 +10,9 @@ import (
 )
 
 // vcCRDResource is the CRD resource the per-chain version-check ServiceAccount
-// may read and patch status on. A canary-mode operator manages
-// canarycosmosfullnodes, so the Role it provisions must grant that resource or
-// the version-check pod's CR get is forbidden.
-var vcCRDResource = func() string {
-	if os.Getenv("OPERATOR_KIND") == cosmosv1.CanaryCosmosFullNodeKind {
-		return "canarycosmosfullnodes"
-	}
-	return "cosmosfullnodes"
-}()
+// may read and patch status on. Alternate-kind operators must grant the
+// matching resource or the version-check pod's CR get is forbidden.
+var vcCRDResource = cosmosv1.ManagedFullNodeResource()
 
 func serviceAccountName(crd *cosmosv1.CosmosFullNode) string {
 	if crd.Spec.ServiceAccountName != "" {

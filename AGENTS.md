@@ -22,6 +22,21 @@ storage auto-scaling, and self-healing.
 - **SelfHeal** is a sub-spec of CosmosFullNode (not its own CRD): PVC auto-scaling and height-drift
   mitigation, run by `SelfHealingReconciler`.
 
+## Restricted tenant mode (PFC fork)
+- Set `OPERATOR_KIND=TenantCosmosFullNode` and `OPERATOR_NAMESPACE=<tenant namespace>` to run a
+  dedicated manager for one tenant. The separate kind prevents the cluster-wide
+  `CosmosFullNode` manager from reconciling tenant-authored resources.
+- The manager cache and its Role are namespace-scoped. Tenant mode disables self-healing,
+  StatefulJob, ScheduledVolumeSnapshot, leader election, and per-node RBAC creation.
+- Node pods disable automatic token mounting. A short-lived API token is projected only into the
+  operator-owned version-check containers; the untrusted chain binary receives no Kubernetes token.
+- All `TENANT_*` policy variables documented in `config/tenant/README.md` are required. The
+  controller validates them before it creates or updates any child resource and publishes a
+  rejected spec as `status.phase=Error` without retrying.
+- Install `config/tenant/crd.yaml` once at platform scope. A platform-owned overlay may then use
+  `config/tenant/` per namespace. Never grant the tenant write access to that Deployment, its
+  ServiceAccounts, Roles, or RoleBindings.
+
 ## BryanLabs customizations (vs upstream)
 Branch `codex/cosmos-operator-v0.25.1-manifest` (safety copy: `backup-bryanlabs-customizations`):
 - **Module renamed** `strangelove-ventures/cosmos-operator` to `bryanlabs/cosmos-operator` (hard

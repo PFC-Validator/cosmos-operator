@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# This base intentionally has no namespace. Install crd.yaml once at platform
+# scope, then use a platform-owned overlay to set one namespace and patch all
+# REPLACE-ME policy values before deploying each tenant manager.
+resources:
+- rbac.yaml
+- deployment.yaml
