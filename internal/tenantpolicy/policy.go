@@ -162,7 +162,7 @@ func validateImageRepository(repository string) error {
 			return fmt.Errorf("contains an invalid path segment")
 		}
 		for _, r := range segment {
-			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '.' && r != '_' && r != '-' && !(i == 0 && r == ':') {
+			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '.' && r != '_' && r != '-' && (i != 0 || r != ':') {
 				return fmt.Errorf("contains an invalid character")
 			}
 		}
