@@ -12,13 +12,16 @@ import (
 
 const digest = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
+const (
+	localPeer    = "0123456789abcdef0123456789abcdef01234567@val-b-p2p-0.pledgeway-network.svc.cluster.local:26656"
+	externalPeer = "89abcdef0123456789abcdef0123456789abcdef@node.example.org:26656"
+)
+
 func testPolicy() Policy {
 	return Policy{
 		Namespace: "pledgeway-network",
 		ResourceNames: map[string]struct{}{
-			"phoenix-validator-0": {}, "phoenix-validator-1": {}, "phoenix-validator-2": {},
-			"phoenix-validator-3": {}, "phoenix-validator-4": {}, "phoenix-validator-5": {},
-			"phoenix-validator-6": {},
+			"val-a": {}, "val-b": {}, "val-c": {},
 		},
 		Replicas:           1,
 		ServiceAccountName: "tenant-cosmos-node",
@@ -33,6 +36,10 @@ func testPolicy() Policy {
 			"ghcr.io/pfc-validator/terrad:v2.22.3" + digest: {},
 			"ghcr.io/pfc-validator/terrad:v3.0.0" + digest:  {},
 		},
+		AllowedPeers: map[string]struct{}{
+			localPeer:    {},
+			externalPeer: {},
+		},
 		MaxStorage: resource.MustParse("250Gi"),
 	}
 }
@@ -42,7 +49,7 @@ func validCR() *cosmosv1.CosmosFullNode {
 	zero := int32(0)
 	genesisURL := "http://pledgeway-genesis.pfc-system.svc.cluster.local/genesis.json"
 	return &cosmosv1.CosmosFullNode{
-		ObjectMeta: metav1.ObjectMeta{Name: "phoenix-validator-0", Namespace: "pledgeway-network"},
+		ObjectMeta: metav1.ObjectMeta{Name: "val-a", Namespace: "pledgeway-network"},
 		Spec: cosmosv1.FullNodeSpec{
 			Replicas:           1,
 			Type:               cosmosv1.FullNode,
@@ -119,31 +126,32 @@ func TestPolicyAcceptsApprovedPVCClone(t *testing.T) {
 	require.ErrorContains(t, policy.Validate(crd), "must be a core PersistentVolumeClaim reference to the approved source PVC")
 }
 
-func TestPolicyAcceptsOnlyInternalValidatorPeers(t *testing.T) {
+func TestPolicyAcceptsOnlyPlatformApprovedPeers(t *testing.T) {
 	crd := validCR()
-	crd.Spec.ChainSpec.Comet.PersistentPeers = "0123456789abcdef0123456789abcdef01234567@phoenix-validator-1-p2p-0.pledgeway-network.svc.cluster.local:26656"
+	crd.Spec.ChainSpec.Comet.PersistentPeers = localPeer + "," + externalPeer
 	require.NoError(t, testPolicy().Validate(crd))
 
-	crd.Spec.ChainSpec.Comet.PersistentPeers = "0123456789abcdef0123456789abcdef01234567@production-validator.example:26656"
-	require.ErrorContains(t, testPolicy().Validate(crd), "contains non-tenant peer")
+	crd.Spec.ChainSpec.Comet.PersistentPeers = "fedcba9876543210fedcba9876543210fedcba98@unapproved.example.org:26656"
+	require.ErrorContains(t, testPolicy().Validate(crd), "contains non-allowlisted peer")
 }
 
 func TestFromEnvFailsClosed(t *testing.T) {
 	values := map[string]string{
-		"OPERATOR_NAMESPACE":     "pledgeway-network",
-		"TENANT_RESOURCE_NAMES":  "phoenix-validator-0,phoenix-validator-1,phoenix-validator-2,phoenix-validator-3,phoenix-validator-4,phoenix-validator-5,phoenix-validator-6",
-		"TENANT_REPLICAS":        "1",
-		"TENANT_SERVICE_ACCOUNT": "tenant-cosmos-node",
-		"TENANT_STORAGE_CLASS":   "ssd-thin-retain",
-		"TENANT_STORAGE_MODE":    "empty",
-		"TENANT_SOURCE_PVC":      "",
-		"TENANT_CHAIN_ID":        "phoenix-rehearsal-1",
-		"TENANT_NETWORK":         "pledgeway-phoenix",
-		"TENANT_BINARY":          "terrad",
-		"TENANT_HOME_DIR":        ".terra",
-		"TENANT_GENESIS_URL":     "http://pledgeway-genesis.pfc-system.svc.cluster.local/genesis.json",
-		"TENANT_ALLOWED_IMAGES":  "ghcr.io/pfc-validator/terrad:v2.22.3" + digest,
-		"TENANT_MAX_STORAGE":     "250Gi",
+		"OPERATOR_NAMESPACE":              "pledgeway-network",
+		"TENANT_RESOURCE_NAMES":           "val-a,val-b,val-c",
+		"TENANT_REPLICAS":                 "1",
+		"TENANT_SERVICE_ACCOUNT":          "tenant-cosmos-node",
+		"TENANT_STORAGE_CLASS":            "ssd-thin-retain",
+		"TENANT_STORAGE_MODE":             "empty",
+		"TENANT_SOURCE_PVC":               "",
+		"TENANT_CHAIN_ID":                 "phoenix-rehearsal-1",
+		"TENANT_NETWORK":                  "pledgeway-phoenix",
+		"TENANT_BINARY":                   "terrad",
+		"TENANT_HOME_DIR":                 ".terra",
+		"TENANT_GENESIS_URL":              "http://pledgeway-genesis.pfc-system.svc.cluster.local/genesis.json",
+		"TENANT_ALLOWED_IMAGES":           "ghcr.io/pfc-validator/terrad:v2.22.3" + digest,
+		"TENANT_ALLOWED_PERSISTENT_PEERS": localPeer + "," + externalPeer,
+		"TENANT_MAX_STORAGE":              "250Gi",
 	}
 	for key, value := range values {
 		t.Setenv(key, value)
@@ -152,7 +160,8 @@ func TestFromEnvFailsClosed(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "phoenix-rehearsal-1", policy.ChainID)
 	require.Equal(t, int32(1), policy.Replicas)
-	require.Contains(t, policy.ResourceNames, "phoenix-validator-6")
+	require.Contains(t, policy.ResourceNames, "val-c")
+	require.Contains(t, policy.AllowedPeers, externalPeer)
 
 	t.Setenv("TENANT_REPLICAS", "0")
 	_, err = FromEnv()
@@ -161,7 +170,7 @@ func TestFromEnvFailsClosed(t *testing.T) {
 
 func TestFromEnvRequiresSourceOnlyForPVCClone(t *testing.T) {
 	for key, value := range map[string]string{
-		"OPERATOR_NAMESPACE": "pledgeway-network", "TENANT_RESOURCE_NAMES": "phoenix-validator-0,phoenix-validator-1",
+		"OPERATOR_NAMESPACE": "pledgeway-network", "TENANT_RESOURCE_NAMES": "val-a,val-b",
 		"TENANT_REPLICAS": "1", "TENANT_SERVICE_ACCOUNT": "tenant-cosmos-node",
 		"TENANT_STORAGE_CLASS": "ssd-thin-retain", "TENANT_STORAGE_MODE": "pvc-clone",
 		"TENANT_CHAIN_ID": "phoenix-rehearsal-1", "TENANT_NETWORK": "pledgeway-phoenix",
@@ -179,7 +188,7 @@ func TestFromEnvRequiresSourceOnlyForPVCClone(t *testing.T) {
 func TestPolicyRejectsEscapeHatches(t *testing.T) {
 	tests := map[string]func(*cosmosv1.CosmosFullNode){
 		"wrong namespace":     func(crd *cosmosv1.CosmosFullNode) { crd.Namespace = "production" },
-		"wrong resource name": func(crd *cosmosv1.CosmosFullNode) { crd.Name = "phoenix-validator-7" },
+		"wrong resource name": func(crd *cosmosv1.CosmosFullNode) { crd.Name = "val-d" },
 		"wrong replica count": func(crd *cosmosv1.CosmosFullNode) { crd.Spec.Replicas = 2 },
 		"wrong network":       func(crd *cosmosv1.CosmosFullNode) { crd.Spec.ChainSpec.Network = "production" },
 		"metadata labels":     func(crd *cosmosv1.CosmosFullNode) { crd.Labels = map[string]string{"app.kubernetes.io/name": "spoof"} },

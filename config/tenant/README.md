@@ -27,14 +27,18 @@ version-check containers that hold the projected API token run that exact digest
 | `TENANT_HOME_DIR` | Exact chain home-directory name, preventing mount-path manipulation |
 | `TENANT_GENESIS_URL` | Exact platform-approved genesis URL; arbitrary genesis downloads remain forbidden |
 | `TENANT_ALLOWED_IMAGES` | Comma-separated complete image references pinned by `@sha256:` |
+| `TENANT_ALLOWED_PERSISTENT_PEERS` | Optional comma-separated exact `<node-id>@<host>:<port>` entries for approved local or external peers |
 | `TENANT_MAX_STORAGE` | Maximum working PVC request |
 
-One manager may reconcile several separately named validators while every CR remains fixed at the
-platform-configured replica count (normally one). This gives every validator an independent
-signing identity, PVC, P2P service and RPC service without running competing managers.
+One manager may reconcile several separately named, PFC-hosted nodes while every CR remains fixed
+at the platform-configured replica count (normally one). Each local Flux entry therefore produces
+one independent node, PVC, P2P Service and RPC Service without running competing managers. A node
+may be a validator, but the operator does not assign or infer validator identity. Nodes run by
+external operators are not represented by CRs in this namespace; they appear only as exact,
+platform-approved persistent-peer entries.
 
 The policy rejects arbitrary containers and volumes, all unapproved downloads and scripts, mutable or unapproved images, node
-placement, priority, tolerations, external Services, public peers, arbitrary TOML, additional pods,
+placement, priority, tolerations, external Services, unapproved peers, arbitrary TOML, additional pods,
 instance overrides, self-healing, automatic snapshot selection and unapproved data sources. It also
 requires the platform-configured replica count, `Retain`, explicit CPU/memory/ephemeral-storage
 requests and limits, and one `ReadWriteOnce` working PVC per replica. Empty mode creates fresh
@@ -53,6 +57,8 @@ admission rules preventing the tenant from modifying the operator or RBAC resour
 labels and annotations are forbidden because the operator propagates them to child resources and
 platform network policy must be able to trust the operator-owned labels.
 
-`spec.chain.config.peers` may contain only 40-character lowercase node IDs pointing at the
-allowlisted validators' generated `*-p2p-0.<namespace>.svc.cluster.local:26656` Services. Seeds,
-external peers, custom listen addresses and peer-ID overrides remain forbidden.
+`spec.chain.config.peers` may contain only exact entries from the platform-owned peer allowlist.
+That allowlist can include a local generated Service or an external operator's endpoint; the CR may
+select a subset but cannot add or alter endpoints. Seeds, custom listen addresses and peer-ID
+overrides remain forbidden. The platform must pair approved external endpoints with equally narrow
+network-policy egress during tenant activation.

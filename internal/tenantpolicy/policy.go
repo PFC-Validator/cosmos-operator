@@ -32,6 +32,7 @@ type Policy struct {
 	HomeDir            string
 	GenesisURL         string
 	AllowedImages      map[string]struct{}
+	AllowedPeers       map[string]struct{}
 	MaxStorage         resource.Quantity
 }
 
@@ -43,20 +44,21 @@ const (
 // FromEnv builds a fail-closed policy from the tenant operator Deployment.
 func FromEnv() (Policy, error) {
 	values := map[string]string{
-		"OPERATOR_NAMESPACE":     os.Getenv("OPERATOR_NAMESPACE"),
-		"TENANT_RESOURCE_NAMES":  os.Getenv("TENANT_RESOURCE_NAMES"),
-		"TENANT_REPLICAS":        os.Getenv("TENANT_REPLICAS"),
-		"TENANT_SERVICE_ACCOUNT": os.Getenv("TENANT_SERVICE_ACCOUNT"),
-		"TENANT_STORAGE_CLASS":   os.Getenv("TENANT_STORAGE_CLASS"),
-		"TENANT_STORAGE_MODE":    os.Getenv("TENANT_STORAGE_MODE"),
-		"TENANT_SOURCE_PVC":      os.Getenv("TENANT_SOURCE_PVC"),
-		"TENANT_CHAIN_ID":        os.Getenv("TENANT_CHAIN_ID"),
-		"TENANT_NETWORK":         os.Getenv("TENANT_NETWORK"),
-		"TENANT_BINARY":          os.Getenv("TENANT_BINARY"),
-		"TENANT_HOME_DIR":        os.Getenv("TENANT_HOME_DIR"),
-		"TENANT_GENESIS_URL":     os.Getenv("TENANT_GENESIS_URL"),
-		"TENANT_ALLOWED_IMAGES":  os.Getenv("TENANT_ALLOWED_IMAGES"),
-		"TENANT_MAX_STORAGE":     os.Getenv("TENANT_MAX_STORAGE"),
+		"OPERATOR_NAMESPACE":              os.Getenv("OPERATOR_NAMESPACE"),
+		"TENANT_RESOURCE_NAMES":           os.Getenv("TENANT_RESOURCE_NAMES"),
+		"TENANT_REPLICAS":                 os.Getenv("TENANT_REPLICAS"),
+		"TENANT_SERVICE_ACCOUNT":          os.Getenv("TENANT_SERVICE_ACCOUNT"),
+		"TENANT_STORAGE_CLASS":            os.Getenv("TENANT_STORAGE_CLASS"),
+		"TENANT_STORAGE_MODE":             os.Getenv("TENANT_STORAGE_MODE"),
+		"TENANT_SOURCE_PVC":               os.Getenv("TENANT_SOURCE_PVC"),
+		"TENANT_CHAIN_ID":                 os.Getenv("TENANT_CHAIN_ID"),
+		"TENANT_NETWORK":                  os.Getenv("TENANT_NETWORK"),
+		"TENANT_BINARY":                   os.Getenv("TENANT_BINARY"),
+		"TENANT_HOME_DIR":                 os.Getenv("TENANT_HOME_DIR"),
+		"TENANT_GENESIS_URL":              os.Getenv("TENANT_GENESIS_URL"),
+		"TENANT_ALLOWED_IMAGES":           os.Getenv("TENANT_ALLOWED_IMAGES"),
+		"TENANT_ALLOWED_PERSISTENT_PEERS": os.Getenv("TENANT_ALLOWED_PERSISTENT_PEERS"),
+		"TENANT_MAX_STORAGE":              os.Getenv("TENANT_MAX_STORAGE"),
 	}
 	for _, key := range []string{
 		"OPERATOR_NAMESPACE", "TENANT_RESOURCE_NAMES", "TENANT_REPLICAS",
@@ -99,6 +101,10 @@ func FromEnv() (Policy, error) {
 	if err != nil {
 		return Policy{}, err
 	}
+	allowedPeers, err := parsePersistentPeers(values["TENANT_ALLOWED_PERSISTENT_PEERS"])
+	if err != nil {
+		return Policy{}, err
+	}
 	return Policy{
 		Namespace:          values["OPERATOR_NAMESPACE"],
 		ResourceNames:      resourceNames,
@@ -113,6 +119,7 @@ func FromEnv() (Policy, error) {
 		HomeDir:            values["TENANT_HOME_DIR"],
 		GenesisURL:         values["TENANT_GENESIS_URL"],
 		AllowedImages:      images,
+		AllowedPeers:       allowedPeers,
 		MaxStorage:         maxStorage,
 	}, nil
 }
@@ -160,6 +167,37 @@ func validateDigestReference(image string) error {
 	}
 	if strings.ContainsAny(image, " \t\r\n,") {
 		return fmt.Errorf("contains whitespace or a comma")
+	}
+	return nil
+}
+
+func parsePersistentPeers(raw string) (map[string]struct{}, error) {
+	result := map[string]struct{}{}
+	for _, peer := range strings.Split(raw, ",") {
+		peer = strings.TrimSpace(peer)
+		if peer == "" {
+			continue
+		}
+		if err := validatePersistentPeer(peer); err != nil {
+			return nil, fmt.Errorf("TENANT_ALLOWED_PERSISTENT_PEERS contains invalid peer %q: %w", peer, err)
+		}
+		result[peer] = struct{}{}
+	}
+	return result, nil
+}
+
+func validatePersistentPeer(peer string) error {
+	parts := strings.Split(peer, "@")
+	if len(parts) != 2 || len(parts[0]) != 40 || strings.Trim(parts[0], "0123456789abcdef") != "" {
+		return fmt.Errorf("must start with a 40-character lowercase node ID")
+	}
+	host, port, err := net.SplitHostPort(parts[1])
+	if err != nil || host == "" || port == "" {
+		return fmt.Errorf("must contain a host and port")
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 1 || portNumber > 65535 {
+		return fmt.Errorf("must contain a numeric port from 1 to 65535")
 	}
 	return nil
 }
@@ -266,21 +304,14 @@ func (p Policy) validatePersistentPeers(raw string, violations *[]string) {
 	if raw == "" {
 		return
 	}
-	allowedHosts := make(map[string]struct{}, len(p.ResourceNames))
-	for name := range p.ResourceNames {
-		allowedHosts[fmt.Sprintf("%s-p2p-0.%s.svc.cluster.local", name, p.Namespace)] = struct{}{}
-	}
 	for _, peer := range strings.Split(raw, ",") {
 		peer = strings.TrimSpace(peer)
-		parts := strings.Split(peer, "@")
-		if len(parts) != 2 || len(parts[0]) != 40 || strings.Trim(parts[0], "0123456789abcdef") != "" {
-			*violations = append(*violations, fmt.Sprintf("spec.chain.config.peers contains invalid internal peer %q", peer))
+		if err := validatePersistentPeer(peer); err != nil {
+			*violations = append(*violations, fmt.Sprintf("spec.chain.config.peers contains invalid peer %q", peer))
 			continue
 		}
-		host, port, err := net.SplitHostPort(parts[1])
-		_, allowedHost := allowedHosts[host]
-		if err != nil || !allowedHost || port != "26656" {
-			*violations = append(*violations, fmt.Sprintf("spec.chain.config.peers contains non-tenant peer %q", peer))
+		if _, allowed := p.AllowedPeers[peer]; !allowed {
+			*violations = append(*violations, fmt.Sprintf("spec.chain.config.peers contains non-allowlisted peer %q", peer))
 		}
 	}
 }
