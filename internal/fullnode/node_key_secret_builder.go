@@ -13,6 +13,11 @@ import (
 // nodeKeySecretSuffix is appended to the instance name to form the Secret name.
 const nodeKeySecretSuffix = "-node-key"
 
+// externalIdentitySecretSuffix is appended to the instance name for tenant-managed identities.
+// These Secrets are provisioned outside the operator (normally by External Secrets) and are
+// deliberately never adopted, updated or deleted by the operator.
+const externalIdentitySecretSuffix = "-identity"
+
 // NodeKeySecretName returns the Secret holding one instance's node key.
 //
 // A node key is the node's p2p identity, so each replica needs its own. Peers dial
@@ -20,6 +25,19 @@ const nodeKeySecretSuffix = "-node-key"
 // these are per instance and never shared.
 func NodeKeySecretName(crd *cosmosv1.CosmosFullNode, ordinal int32) string {
 	return kube.ToName(instanceName(crd, ordinal) + nodeKeySecretSuffix)
+}
+
+// ExternalIdentitySecretName returns the deterministic Secret name tenant mode requires for one
+// instance. The Secret must contain node_key.json and priv_validator_key.json.
+func ExternalIdentitySecretName(crd *cosmosv1.CosmosFullNode, ordinal int32) string {
+	return kube.ToName(instanceName(crd, ordinal) + externalIdentitySecretSuffix)
+}
+
+func identitySecretName(crd *cosmosv1.CosmosFullNode, ordinal int32) string {
+	if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
+		return ExternalIdentitySecretName(crd, ordinal)
+	}
+	return NodeKeySecretName(crd, ordinal)
 }
 
 // BuildNodeKeySecrets returns the Secrets that hold each instance's node key.

@@ -32,6 +32,17 @@ the number of accepted CRs with `count/tenantcosmosfullnodes.cosmos.strange.love
 ResourceQuota. A node may be a validator, but the operator does not assign or infer validator
 identity. Nodes run by external operators are not represented by CRs in this namespace.
 
+Before a tenant node can reconcile, an external secret controller must materialize one Secret per
+instance named `<cr-name>-0-identity` (or the corresponding ordinal). It must contain
+`node_key.json` and `priv_validator_key.json` from the same validator identity. Tenant mode validates
+the Ed25519 keys and address, mounts the Secret read-only, and copies both files into the persistent
+node home with mode `0600`. Missing identity fails closed; the operator never generates, adopts,
+updates or deletes these Secrets. Store private keys in the platform's secret manager and publish
+them with a tightly scoped `ExternalSecret`; never put key bytes in Git or a tenant CR.
+The platform overlay must also replace the fail-closed `resourceNames` marker in `rbac.yaml` with
+those exact Secret names. The manager reads them through the uncached API client using only `get`;
+it has no permission to list, watch, create, update, patch or delete Secrets.
+
 The policy rejects arbitrary containers and volumes, all unapproved downloads and scripts, mutable or out-of-scope images, node
 placement, priority, tolerations, external Services, malformed peers, arbitrary TOML, additional pods,
 instance overrides, self-healing, automatic snapshot selection and unapproved data sources. It also

@@ -771,6 +771,31 @@ gaiad start --home /home/operator/cosmos`
 	})
 }
 
+func TestPodBuilder_TenantExternalIdentity(t *testing.T) {
+	t.Setenv("OPERATOR_KIND", cosmosv1.TenantCosmosFullNodeKind)
+
+	crd := defaultCRD()
+	crd.Name = "val-a"
+	crd.Namespace = "pledgeway-network"
+	pod, err := NewPodBuilder(&crd).WithOrdinal(0).Build()
+	require.NoError(t, err)
+
+	volume, ok := lo.Find(pod.Spec.Volumes, func(volume corev1.Volume) bool { return volume.Name == volNodeKey })
+	require.True(t, ok)
+	require.Equal(t, "val-a-0-identity", volume.Secret.SecretName)
+	require.Equal(t, []corev1.KeyToPath{
+		{Key: nodeKeyFile, Path: nodeKeyFile},
+		{Key: privValidatorKeyFile, Path: privValidatorKeyFile},
+	}, volume.Secret.Items)
+
+	configMerge, ok := lo.Find(pod.Spec.InitContainers, func(container corev1.Container) bool {
+		return container.Name == "config-merge"
+	})
+	require.True(t, ok)
+	require.Contains(t, configMerge.Args[1], `cp "$NODE_KEY_DIR/priv_validator_key.json" "$CONFIG_DIR/priv_validator_key.json"`)
+	require.Contains(t, configMerge.Args[1], `chmod 600 "$CONFIG_DIR/priv_validator_key.json"`)
+}
+
 func TestTenantPodTokenIsolation(t *testing.T) {
 	t.Setenv("OPERATOR_KIND", cosmosv1.TenantCosmosFullNodeKind)
 	crd := defaultCRD()

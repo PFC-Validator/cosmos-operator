@@ -258,6 +258,7 @@ func startManager(cmd *cobra.Command, args []string) error {
 		fullNodeOpts = append(fullNodeOpts,
 			controllers.WithSpecValidator(policy.Validate),
 			controllers.WithManagedWorkloadRBAC(false),
+			controllers.WithExternalIdentityReader(mgr.GetAPIReader()),
 		)
 	}
 
