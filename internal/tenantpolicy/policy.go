@@ -7,7 +7,9 @@ package tenantpolicy
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,21 +21,16 @@ import (
 
 // Policy is the platform-owned allowlist for a bounded set of tenant-managed full nodes.
 type Policy struct {
-	Namespace          string
-	ResourceNames      map[string]struct{}
-	Replicas           int32
-	ServiceAccountName string
-	StorageClassName   string
-	StorageMode        string
-	SourcePVCName      string
-	ChainID            string
-	Network            string
-	Binary             string
-	HomeDir            string
-	GenesisURL         string
-	AllowedImages      map[string]struct{}
-	AllowedPeers       map[string]struct{}
-	MaxStorage         resource.Quantity
+	Namespace                string
+	ResourceNamePrefix       string
+	Replicas                 int32
+	ServiceAccountName       string
+	StorageClassName         string
+	StorageMode              string
+	SourcePVCName            string
+	GenesisURLPrefixes       []string
+	AllowedImageRepositories map[string]struct{}
+	MaxStorage               resource.Quantity
 }
 
 const (
@@ -44,27 +41,21 @@ const (
 // FromEnv builds a fail-closed policy from the tenant operator Deployment.
 func FromEnv() (Policy, error) {
 	values := map[string]string{
-		"OPERATOR_NAMESPACE":              os.Getenv("OPERATOR_NAMESPACE"),
-		"TENANT_RESOURCE_NAMES":           os.Getenv("TENANT_RESOURCE_NAMES"),
-		"TENANT_REPLICAS":                 os.Getenv("TENANT_REPLICAS"),
-		"TENANT_SERVICE_ACCOUNT":          os.Getenv("TENANT_SERVICE_ACCOUNT"),
-		"TENANT_STORAGE_CLASS":            os.Getenv("TENANT_STORAGE_CLASS"),
-		"TENANT_STORAGE_MODE":             os.Getenv("TENANT_STORAGE_MODE"),
-		"TENANT_SOURCE_PVC":               os.Getenv("TENANT_SOURCE_PVC"),
-		"TENANT_CHAIN_ID":                 os.Getenv("TENANT_CHAIN_ID"),
-		"TENANT_NETWORK":                  os.Getenv("TENANT_NETWORK"),
-		"TENANT_BINARY":                   os.Getenv("TENANT_BINARY"),
-		"TENANT_HOME_DIR":                 os.Getenv("TENANT_HOME_DIR"),
-		"TENANT_GENESIS_URL":              os.Getenv("TENANT_GENESIS_URL"),
-		"TENANT_ALLOWED_IMAGES":           os.Getenv("TENANT_ALLOWED_IMAGES"),
-		"TENANT_ALLOWED_PERSISTENT_PEERS": os.Getenv("TENANT_ALLOWED_PERSISTENT_PEERS"),
-		"TENANT_MAX_STORAGE":              os.Getenv("TENANT_MAX_STORAGE"),
+		"OPERATOR_NAMESPACE":                os.Getenv("OPERATOR_NAMESPACE"),
+		"TENANT_RESOURCE_NAME_PREFIX":       os.Getenv("TENANT_RESOURCE_NAME_PREFIX"),
+		"TENANT_REPLICAS":                   os.Getenv("TENANT_REPLICAS"),
+		"TENANT_SERVICE_ACCOUNT":            os.Getenv("TENANT_SERVICE_ACCOUNT"),
+		"TENANT_STORAGE_CLASS":              os.Getenv("TENANT_STORAGE_CLASS"),
+		"TENANT_STORAGE_MODE":               os.Getenv("TENANT_STORAGE_MODE"),
+		"TENANT_SOURCE_PVC":                 os.Getenv("TENANT_SOURCE_PVC"),
+		"TENANT_GENESIS_URL_PREFIXES":       os.Getenv("TENANT_GENESIS_URL_PREFIXES"),
+		"TENANT_ALLOWED_IMAGE_REPOSITORIES": os.Getenv("TENANT_ALLOWED_IMAGE_REPOSITORIES"),
+		"TENANT_MAX_STORAGE":                os.Getenv("TENANT_MAX_STORAGE"),
 	}
 	for _, key := range []string{
-		"OPERATOR_NAMESPACE", "TENANT_RESOURCE_NAMES", "TENANT_REPLICAS",
+		"OPERATOR_NAMESPACE", "TENANT_RESOURCE_NAME_PREFIX", "TENANT_REPLICAS",
 		"TENANT_SERVICE_ACCOUNT", "TENANT_STORAGE_CLASS", "TENANT_STORAGE_MODE",
-		"TENANT_CHAIN_ID", "TENANT_NETWORK", "TENANT_BINARY", "TENANT_HOME_DIR",
-		"TENANT_GENESIS_URL", "TENANT_ALLOWED_IMAGES", "TENANT_MAX_STORAGE",
+		"TENANT_GENESIS_URL_PREFIXES", "TENANT_ALLOWED_IMAGE_REPOSITORIES", "TENANT_MAX_STORAGE",
 	} {
 		value := values[key]
 		if strings.TrimSpace(value) == "" {
@@ -93,97 +84,174 @@ func FromEnv() (Policy, error) {
 		return Policy{}, fmt.Errorf("TENANT_MAX_STORAGE must be a positive Kubernetes quantity")
 	}
 
-	images, err := parseImages(values["TENANT_ALLOWED_IMAGES"])
+	imageRepositories, err := parseImageRepositories(values["TENANT_ALLOWED_IMAGE_REPOSITORIES"])
 	if err != nil {
 		return Policy{}, err
 	}
-	resourceNames, err := parseNames(values["TENANT_RESOURCE_NAMES"])
+	genesisURLPrefixes, err := parseGenesisURLPrefixes(values["TENANT_GENESIS_URL_PREFIXES"])
 	if err != nil {
 		return Policy{}, err
 	}
-	allowedPeers, err := parsePersistentPeers(values["TENANT_ALLOWED_PERSISTENT_PEERS"])
-	if err != nil {
+	resourceNamePrefix := strings.TrimSpace(values["TENANT_RESOURCE_NAME_PREFIX"])
+	if err := validateResourceNamePrefix(resourceNamePrefix); err != nil {
 		return Policy{}, err
 	}
 	return Policy{
-		Namespace:          values["OPERATOR_NAMESPACE"],
-		ResourceNames:      resourceNames,
-		Replicas:           int32(replicas),
-		ServiceAccountName: values["TENANT_SERVICE_ACCOUNT"],
-		StorageClassName:   values["TENANT_STORAGE_CLASS"],
-		StorageMode:        storageMode,
-		SourcePVCName:      values["TENANT_SOURCE_PVC"],
-		ChainID:            values["TENANT_CHAIN_ID"],
-		Network:            values["TENANT_NETWORK"],
-		Binary:             values["TENANT_BINARY"],
-		HomeDir:            values["TENANT_HOME_DIR"],
-		GenesisURL:         values["TENANT_GENESIS_URL"],
-		AllowedImages:      images,
-		AllowedPeers:       allowedPeers,
-		MaxStorage:         maxStorage,
+		Namespace:                values["OPERATOR_NAMESPACE"],
+		ResourceNamePrefix:       resourceNamePrefix,
+		Replicas:                 int32(replicas),
+		ServiceAccountName:       values["TENANT_SERVICE_ACCOUNT"],
+		StorageClassName:         values["TENANT_STORAGE_CLASS"],
+		StorageMode:              storageMode,
+		SourcePVCName:            values["TENANT_SOURCE_PVC"],
+		GenesisURLPrefixes:       genesisURLPrefixes,
+		AllowedImageRepositories: imageRepositories,
+		MaxStorage:               maxStorage,
 	}, nil
 }
 
-func parseNames(raw string) (map[string]struct{}, error) {
-	result := map[string]struct{}{}
-	for _, value := range strings.Split(raw, ",") {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
+func validateResourceNamePrefix(value string) error {
+	if value == "" || len(value) > 62 || value[0] < 'a' || value[0] > 'z' {
+		return fmt.Errorf("TENANT_RESOURCE_NAME_PREFIX must be a lowercase DNS prefix")
+	}
+	for _, r := range value {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+			return fmt.Errorf("TENANT_RESOURCE_NAME_PREFIX must be a lowercase DNS prefix")
 		}
-		if strings.ContainsAny(value, " /@\t\r\n") {
-			return nil, fmt.Errorf("TENANT_RESOURCE_NAMES contains invalid name %q", value)
-		}
-		result[value] = struct{}{}
-	}
-	if len(result) == 0 {
-		return nil, fmt.Errorf("TENANT_RESOURCE_NAMES must contain at least one name")
-	}
-	return result, nil
-}
-
-func parseImages(raw string) (map[string]struct{}, error) {
-	result := map[string]struct{}{}
-	for _, value := range strings.Split(raw, ",") {
-		value = strings.TrimSpace(value)
-		if value == "" {
-			continue
-		}
-		if err := validateDigestReference(value); err != nil {
-			return nil, fmt.Errorf("TENANT_ALLOWED_IMAGES contains invalid image %q: %w", value, err)
-		}
-		result[value] = struct{}{}
-	}
-	if len(result) == 0 {
-		return nil, fmt.Errorf("TENANT_ALLOWED_IMAGES must contain at least one digest-pinned image")
-	}
-	return result, nil
-}
-
-func validateDigestReference(image string) error {
-	parts := strings.Split(image, "@sha256:")
-	if len(parts) != 2 || parts[0] == "" || len(parts[1]) != 64 || strings.Trim(parts[1], "0123456789abcdef") != "" {
-		return fmt.Errorf("must be pinned by a lowercase sha256 digest")
-	}
-	if strings.ContainsAny(image, " \t\r\n,") {
-		return fmt.Errorf("contains whitespace or a comma")
 	}
 	return nil
 }
 
-func parsePersistentPeers(raw string) (map[string]struct{}, error) {
+func parseImageRepositories(raw string) (map[string]struct{}, error) {
 	result := map[string]struct{}{}
-	for _, peer := range strings.Split(raw, ",") {
-		peer = strings.TrimSpace(peer)
-		if peer == "" {
+	for _, value := range strings.Split(raw, ",") {
+		value = strings.TrimSpace(value)
+		if value == "" {
 			continue
 		}
-		if err := validatePersistentPeer(peer); err != nil {
-			return nil, fmt.Errorf("TENANT_ALLOWED_PERSISTENT_PEERS contains invalid peer %q: %w", peer, err)
+		if err := validateImageRepository(value); err != nil {
+			return nil, fmt.Errorf("TENANT_ALLOWED_IMAGE_REPOSITORIES contains invalid repository %q: %w", value, err)
 		}
-		result[peer] = struct{}{}
+		result[value] = struct{}{}
+	}
+	if len(result) == 0 {
+		return nil, fmt.Errorf("TENANT_ALLOWED_IMAGE_REPOSITORIES must contain at least one repository")
 	}
 	return result, nil
+}
+
+func validateImageRepository(repository string) error {
+	if repository != strings.ToLower(repository) || strings.ContainsAny(repository, "@ \t\r\n,") ||
+		strings.Contains(repository, "://") || strings.HasPrefix(repository, "/") || strings.HasSuffix(repository, "/") ||
+		!strings.Contains(repository, "/") {
+		return fmt.Errorf("must be a lowercase registry/repository path without a tag or digest")
+	}
+	segments := strings.Split(repository, "/")
+	if strings.Count(segments[0], ":") > 1 {
+		return fmt.Errorf("contains an invalid registry port")
+	}
+	if colon := strings.IndexByte(segments[0], ':'); colon >= 0 {
+		port := segments[0][colon+1:]
+		portNumber, err := strconv.Atoi(port)
+		if err != nil || portNumber < 1 || portNumber > 65535 {
+			return fmt.Errorf("contains an invalid registry port")
+		}
+	}
+	for i, segment := range segments {
+		if segment == "" || segment == "." || segment == ".." {
+			return fmt.Errorf("contains an invalid path segment")
+		}
+		for _, r := range segment {
+			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '.' && r != '_' && r != '-' && (i != 0 || r != ':') {
+				return fmt.Errorf("contains an invalid character")
+			}
+		}
+	}
+	lastSlash := strings.LastIndex(repository, "/")
+	if strings.Contains(repository[lastSlash+1:], ":") {
+		return fmt.Errorf("must not contain a tag")
+	}
+	return nil
+}
+
+func digestRepository(image string) (string, error) {
+	parts := strings.Split(image, "@sha256:")
+	if len(parts) != 2 || parts[0] == "" || len(parts[1]) != 64 || strings.Trim(parts[1], "0123456789abcdef") != "" {
+		return "", fmt.Errorf("must be pinned by a lowercase sha256 digest")
+	}
+	if strings.ContainsAny(image, " \t\r\n,") {
+		return "", fmt.Errorf("contains whitespace or a comma")
+	}
+	repository := parts[0]
+	lastSlash := strings.LastIndex(repository, "/")
+	lastColon := strings.LastIndex(repository, ":")
+	if lastColon > lastSlash {
+		tag := repository[lastColon+1:]
+		if tag == "" || !safeToken(tag, false) {
+			return "", fmt.Errorf("contains an invalid tag")
+		}
+		repository = repository[:lastColon]
+	}
+	if err := validateImageRepository(repository); err != nil {
+		return "", err
+	}
+	return repository, nil
+}
+
+func parseGenesisURLPrefixes(raw string) ([]string, error) {
+	var result []string
+	for _, value := range strings.Split(raw, ",") {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, err := parseSafeGenesisURL(value); err != nil {
+			return nil, fmt.Errorf("TENANT_GENESIS_URL_PREFIXES contains invalid prefix %q: %w", value, err)
+		}
+		result = append(result, value)
+	}
+	if len(result) == 0 {
+		return nil, fmt.Errorf("TENANT_GENESIS_URL_PREFIXES must contain at least one URL prefix")
+	}
+	return result, nil
+}
+
+func parseSafeGenesisURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return nil, fmt.Errorf("must be an absolute http or https URL")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Contains(u.EscapedPath(), "%") {
+		return nil, fmt.Errorf("must not contain userinfo, query, fragment, or percent-encoded path bytes")
+	}
+	cleaned := path.Clean(u.Path)
+	if u.Path == "" || !strings.HasPrefix(u.Path, "/") || cleaned != strings.TrimSuffix(u.Path, "/") {
+		return nil, fmt.Errorf("must contain a normalized absolute path")
+	}
+	return u, nil
+}
+
+func genesisURLAllowed(raw string, prefixes []string) bool {
+	candidate, err := parseSafeGenesisURL(raw)
+	if err != nil {
+		return false
+	}
+	for _, rawPrefix := range prefixes {
+		prefix, err := parseSafeGenesisURL(rawPrefix)
+		if err != nil {
+			continue
+		}
+		if candidate.Scheme != prefix.Scheme ||
+			!strings.EqualFold(strings.TrimSuffix(candidate.Hostname(), "."), strings.TrimSuffix(prefix.Hostname(), ".")) ||
+			candidate.Port() != prefix.Port() {
+			continue
+		}
+		prefixPath := strings.TrimSuffix(prefix.Path, "/")
+		if candidate.Path == prefixPath || strings.HasPrefix(candidate.Path, prefixPath+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func validatePersistentPeer(peer string) error {
@@ -213,8 +281,8 @@ func (p Policy) Validate(crd *cosmosv1.CosmosFullNode) error {
 	}
 
 	reject(crd.Namespace != p.Namespace, fmt.Sprintf("metadata.namespace must be %q", p.Namespace))
-	_, allowedName := p.ResourceNames[crd.Name]
-	reject(!allowedName, fmt.Sprintf("metadata.name %q is not in the platform allowlist", crd.Name))
+	reject(!strings.HasPrefix(crd.Name, p.ResourceNamePrefix),
+		fmt.Sprintf("metadata.name must start with the platform prefix %q", p.ResourceNamePrefix))
 	reject(len(crd.Labels) != 0, "metadata.labels is forbidden")
 	reject(len(crd.Annotations) != 0, "metadata.annotations is forbidden")
 	reject(crd.Spec.Replicas != p.Replicas, fmt.Sprintf("spec.replicas must be %d", p.Replicas))
@@ -265,13 +333,13 @@ func (p Policy) validatePodTemplate(spec cosmosv1.PodSpec, violations *[]string)
 
 func (p Policy) validateChain(spec cosmosv1.ChainSpec, violations *[]string) {
 	reject := appendViolation(violations)
-	reject(spec.ChainID != p.ChainID, fmt.Sprintf("spec.chain.chainID must be %q", p.ChainID))
-	reject(spec.Network != p.Network, fmt.Sprintf("spec.chain.network must be %q", p.Network))
-	reject(spec.Binary != p.Binary, fmt.Sprintf("spec.chain.binary must be %q", p.Binary))
-	reject(spec.HomeDir != p.HomeDir, fmt.Sprintf("spec.chain.homeDir must be %q", p.HomeDir))
+	reject(!safeToken(spec.ChainID, false), "spec.chain.chainID must be a safe non-empty identifier")
+	reject(!safeToken(spec.Network, false), "spec.chain.network must be a safe non-empty identifier")
+	reject(!safeToken(spec.Binary, false), "spec.chain.binary must be a safe executable basename")
+	reject(!safeToken(spec.HomeDir, true), "spec.chain.homeDir must be a safe home-directory basename")
 	reject(spec.AddrbookURL != nil || spec.AddrbookScript != nil, "spec.chain addrbook download and scripts are forbidden")
-	reject(spec.GenesisURL == nil || *spec.GenesisURL != p.GenesisURL,
-		fmt.Sprintf("spec.chain.genesisURL must be the platform-approved URL %q", p.GenesisURL))
+	reject(spec.GenesisURL == nil || !genesisURLAllowed(valueOrEmpty(spec.GenesisURL), p.GenesisURLPrefixes),
+		"spec.chain.genesisURL must be below a platform-approved URL prefix")
 	reject(spec.GenesisScript != nil, "spec.chain.genesisScript is forbidden")
 	reject(spec.SnapshotURL != nil || spec.SnapshotScript != nil, "spec.chain snapshot downloads and scripts are forbidden")
 	reject(len(spec.AdditionalInitArgs) != 0, "spec.chain.additionalInitArgs is forbidden")
@@ -309,9 +377,6 @@ func (p Policy) validatePersistentPeers(raw string, violations *[]string) {
 		if err := validatePersistentPeer(peer); err != nil {
 			*violations = append(*violations, fmt.Sprintf("spec.chain.config.peers contains invalid peer %q", peer))
 			continue
-		}
-		if _, allowed := p.AllowedPeers[peer]; !allowed {
-			*violations = append(*violations, fmt.Sprintf("spec.chain.config.peers contains non-allowlisted peer %q", peer))
 		}
 	}
 }
@@ -361,13 +426,40 @@ func (p Policy) validatePVC(spec cosmosv1.PersistentVolumeClaimSpec, violations 
 }
 
 func (p Policy) rejectImage(image, field string, violations *[]string) {
-	if err := validateDigestReference(image); err != nil {
+	repository, err := digestRepository(image)
+	if err != nil {
 		*violations = append(*violations, field+" "+err.Error())
 		return
 	}
-	if _, ok := p.AllowedImages[image]; !ok {
-		*violations = append(*violations, fmt.Sprintf("%s image %q is not in the platform allowlist", field, image))
+	if _, ok := p.AllowedImageRepositories[repository]; !ok {
+		*violations = append(*violations, fmt.Sprintf("%s image repository %q is not in the platform allowlist", field, repository))
 	}
+}
+
+func safeToken(value string, allowLeadingDot bool) bool {
+	if value == "" || len(value) > 128 || value == "." || value == ".." || strings.Contains(value, "..") {
+		return false
+	}
+	for i, r := range value {
+		if i == 0 && allowLeadingDot && r == '.' {
+			continue
+		}
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '.' && r != '_' && r != '-' {
+			return false
+		}
+	}
+	first := value[0]
+	if allowLeadingDot && first == '.' {
+		return len(value) > 1
+	}
+	return (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || (first >= '0' && first <= '9')
+}
+
+func valueOrEmpty(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
 }
 
 func appendViolation(violations *[]string) func(bool, string) {

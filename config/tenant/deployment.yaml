@@ -43,7 +43,7 @@ spec:
               fieldPath: metadata.namespace
         # The platform overlay MUST replace every TENANT_* value. They form the
         # immutable allowlist checked before the manager mutates child objects.
-        - name: TENANT_RESOURCE_NAMES
+        - name: TENANT_RESOURCE_NAME_PREFIX
           value: REPLACE-ME
         - name: TENANT_REPLICAS
           value: REPLACE-ME
@@ -58,25 +58,15 @@ spec:
           value: REPLACE-ME
         - name: TENANT_SOURCE_PVC
           value: ""
-        - name: TENANT_CHAIN_ID
+        # Comma-separated URL prefixes below which the tenant may select a
+        # genesis object. The policy compares parsed scheme, host, port and
+        # normalized path boundaries; redirects are disabled by the downloader.
+        - name: TENANT_GENESIS_URL_PREFIXES
           value: REPLACE-ME
-        - name: TENANT_NETWORK
+        # Comma-separated registry/repository paths. Tenant images must use one
+        # of these exact repositories and remain pinned by @sha256:.
+        - name: TENANT_ALLOWED_IMAGE_REPOSITORIES
           value: REPLACE-ME
-        - name: TENANT_BINARY
-          value: REPLACE-ME
-        - name: TENANT_HOME_DIR
-          value: REPLACE-ME
-        - name: TENANT_GENESIS_URL
-          value: REPLACE-ME
-        # Comma-separated complete image references. Repository-only entries
-        # and mutable tags are rejected; every value must include @sha256:.
-        - name: TENANT_ALLOWED_IMAGES
-          value: REPLACE-ME
-        # Optional comma-separated exact <node-id>@<host>:<port> entries.
-        # Entries may identify local Services or explicitly approved external
-        # operators; each tenant CR may select only a subset of this allowlist.
-        - name: TENANT_ALLOWED_PERSISTENT_PEERS
-          value: ""
         - name: TENANT_MAX_STORAGE
           value: REPLACE-ME
         ports:

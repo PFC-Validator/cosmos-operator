@@ -3,32 +3,33 @@ set -eu
 # $GENESIS_FILE and $CONFIG_DIR already set via pod env vars.
 
 GENESIS_URL="$1"
+WGET_FLAGS="-c --max-redirect=0"
 
 echo "Downloading genesis file $GENESIS_URL to $GENESIS_FILE..."
 
 download_json() {
   echo "Downloading plain json..."
-  wget -c -O "$GENESIS_FILE" "$GENESIS_URL"
+  wget $WGET_FLAGS -O "$GENESIS_FILE" "$GENESIS_URL"
 }
 
 download_jsongz() {
   echo "Downloading json.gz..."
-  wget -c -O - "$GENESIS_URL" | gunzip -c >"$GENESIS_FILE"
+  wget $WGET_FLAGS -O - "$GENESIS_URL" | gunzip -c >"$GENESIS_FILE"
 }
 
 download_tar() {
   echo "Downloading and extracting tar..."
-  wget -c -O - "$GENESIS_URL" | tar -x -C "$CONFIG_DIR"
+  wget $WGET_FLAGS -O - "$GENESIS_URL" | tar -x -C "$CONFIG_DIR"
 }
 
 download_targz() {
   echo "Downloading and extracting compressed tar..."
-  wget -c -O - "$GENESIS_URL" | tar -xz -C "$CONFIG_DIR"
+  wget $WGET_FLAGS -O - "$GENESIS_URL" | tar -xz -C "$CONFIG_DIR"
 }
 
 download_zip() {
   echo "Downloading and extracting zip..."
-  wget -c -O tmp_genesis.zip "$GENESIS_URL"
+  wget $WGET_FLAGS -O tmp_genesis.zip "$GENESIS_URL"
   unzip tmp_genesis.zip
   rm tmp_genesis.zip
   mv genesis.json "$GENESIS_FILE"

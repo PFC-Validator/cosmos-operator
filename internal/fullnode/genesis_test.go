@@ -46,6 +46,7 @@ func TestDownloadGenesisCommand(t *testing.T) {
 		requireValidScript(t, got)
 		require.Contains(t, got, `GENESIS_URL`)
 		require.Contains(t, got, "download_json")
+		require.Contains(t, got, "--max-redirect=0")
 
 		require.Equal(t, "-s", args[2])
 		require.Equal(t, "https://example.com/genesis.json", args[3])
