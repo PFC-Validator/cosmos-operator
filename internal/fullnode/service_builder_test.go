@@ -324,6 +324,18 @@ func TestBuildServices(t *testing.T) {
 		require.Equal(t, want, rpc.Spec.Ports)
 	})
 
+	t.Run("digest-only image produces valid service labels", func(t *testing.T) {
+		crd := defaultCRD()
+		crd.Spec.Replicas = 1
+		crd.Spec.PodTemplate.Image = "ghcr.io/pfc-developer/heighliner/terra@sha256:4534cae0135fac905c9bec01af316a4c823f53d3fa463eb4de6913af8aca6b63"
+
+		for _, svc := range BuildServices(&crd) {
+			version := svc.Object().Labels[kube.VersionLabel]
+			require.NotEmpty(t, version)
+			require.LessOrEqual(t, len(version), 63)
+		}
+	})
+
 	t.Run("rpc service with overrides", func(t *testing.T) {
 		crd := defaultCRD()
 		crd.Spec.Replicas = 0
