@@ -15,30 +15,25 @@ version-check containers that hold the projected API token run that exact digest
 
 | Variable | Meaning |
 |---|---|
-| `TENANT_RESOURCE_NAMES` | Comma-separated exact CR names this one manager accepts |
+| `TENANT_RESOURCE_NAME_PREFIX` | DNS-safe prefix accepted for tenant CR names; pair with a custom-resource count quota |
 | `TENANT_REPLICAS` | Exact replica count accepted from the tenant CR |
 | `TENANT_SERVICE_ACCOUNT` | Pre-provisioned identity for node pods |
 | `TENANT_STORAGE_CLASS` | StorageClass permitted for the working PVC |
 | `TENANT_STORAGE_MODE` | `empty` for a fresh network, or `pvc-clone` for a CSI-backed clone |
 | `TENANT_SOURCE_PVC` | Exact source PVC in `pvc-clone` mode; must be empty in `empty` mode |
-| `TENANT_CHAIN_ID` | Exact chain ID |
-| `TENANT_NETWORK` | Exact operator network name and generated resource label |
-| `TENANT_BINARY` | Exact chain binary name |
-| `TENANT_HOME_DIR` | Exact chain home-directory name, preventing mount-path manipulation |
-| `TENANT_GENESIS_URL` | Exact platform-approved genesis URL; arbitrary genesis downloads remain forbidden |
-| `TENANT_ALLOWED_IMAGES` | Comma-separated complete image references pinned by `@sha256:` |
-| `TENANT_ALLOWED_PERSISTENT_PEERS` | Optional comma-separated exact `<node-id>@<host>:<port>` entries for approved local or external peers |
+| `TENANT_GENESIS_URL_PREFIXES` | Comma-separated platform-approved URL prefixes for tenant-selected genesis objects |
+| `TENANT_ALLOWED_IMAGE_REPOSITORIES` | Comma-separated exact registry/repository paths; every selected image still requires `@sha256:` |
 | `TENANT_MAX_STORAGE` | Maximum working PVC request |
 
 One manager may reconcile several separately named, PFC-hosted nodes while every CR remains fixed
 at the platform-configured replica count (normally one). Each local Flux entry therefore produces
-one independent node, PVC, P2P Service and RPC Service without running competing managers. A node
-may be a validator, but the operator does not assign or infer validator identity. Nodes run by
-external operators are not represented by CRs in this namespace; they appear only as exact,
-platform-approved persistent-peer entries.
+one independent node, PVC, P2P Service and RPC Service without running competing managers. Bound
+the number of accepted CRs with `count/tenantcosmosfullnodes.cosmos.strange.love` in the namespace
+ResourceQuota. A node may be a validator, but the operator does not assign or infer validator
+identity. Nodes run by external operators are not represented by CRs in this namespace.
 
-The policy rejects arbitrary containers and volumes, all unapproved downloads and scripts, mutable or unapproved images, node
-placement, priority, tolerations, external Services, unapproved peers, arbitrary TOML, additional pods,
+The policy rejects arbitrary containers and volumes, all unapproved downloads and scripts, mutable or out-of-scope images, node
+placement, priority, tolerations, external Services, malformed peers, arbitrary TOML, additional pods,
 instance overrides, self-healing, automatic snapshot selection and unapproved data sources. It also
 requires the platform-configured replica count, `Retain`, explicit CPU/memory/ephemeral-storage
 requests and limits, and one `ReadWriteOnce` working PVC per replica. Empty mode creates fresh
@@ -57,8 +52,14 @@ admission rules preventing the tenant from modifying the operator or RBAC resour
 labels and annotations are forbidden because the operator propagates them to child resources and
 platform network policy must be able to trust the operator-owned labels.
 
-`spec.chain.config.peers` may contain only exact entries from the platform-owned peer allowlist.
-That allowlist can include a local generated Service or an external operator's endpoint; the CR may
-select a subset but cannot add or alter endpoints. Seeds, custom listen addresses and peer-ID
-overrides remain forbidden. The platform must pair approved external endpoints with equally narrow
-network-policy egress during tenant activation.
+Tenant CRs may select syntactically valid persistent peers. Seeds, custom listen addresses and
+peer-ID overrides remain forbidden. The namespace network boundary remains authoritative: permit
+operator-created Pods to reach peers in the same namespace and, when required, TCP 26656 on the
+`world` entity while continuing to deny cluster, host and private-network destinations.
+
+Chain ID, operator network label, binary basename and home-directory basename are tenant-selected
+but constrained to non-empty safe identifiers. Genesis URLs are parsed and matched by scheme,
+hostname, port and normalized path boundary against the platform prefixes; userinfo, query strings,
+fragments and percent-encoded paths are rejected. The downloader refuses redirects. This lets a
+tenant rotate objects in its dedicated genesis path without turning each network operation into a
+platform change.

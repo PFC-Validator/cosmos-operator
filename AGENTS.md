@@ -49,6 +49,10 @@ Branch `codex/cosmos-operator-v0.25.1-manifest` (safety copy: `backup-bryanlabs-
   `config/manager/kustomization.yaml`.
 - Multi-version rollout via `--label-selector=cosmos-operator-version=<tag>` so several operator
   instances can watch disjoint CR sets (see `DEPLOYMENT_PLAN_v0.25.0.md`).
+- **Restricted tenant mode** uses the separate `TenantCosmosFullNode` kind and a namespace-scoped
+  manager. The platform fixes the capability envelope (name prefix, replica count, ServiceAccount,
+  storage and approved genesis/image scopes); tenants manage nodes, versions and peers inside it.
+  Keep the CR-count quota and namespace network boundary with every tenant deployment.
 
 ## Code map
 - `api/v1/`, `api/v1alpha1/` — CRD type definitions.
