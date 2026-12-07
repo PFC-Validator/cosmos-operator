@@ -15,22 +15,25 @@ import (
 	"strings"
 
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
+	"github.com/bryanlabs/cosmos-operator/internal/kube"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // Policy is the platform-owned allowlist for a bounded set of tenant-managed full nodes.
 type Policy struct {
-	Namespace                string
-	ResourceNamePrefix       string
-	Replicas                 int32
-	ServiceAccountName       string
-	StorageClassName         string
-	StorageMode              string
-	SourcePVCName            string
-	GenesisURLPrefixes       []string
-	AllowedImageRepositories map[string]struct{}
-	MaxStorage               resource.Quantity
+	Namespace                  string
+	ResourceNamePrefix         string
+	Replicas                   int32
+	ServiceAccountName         string
+	StorageClassName           string
+	StorageMode                string
+	SourcePVCName              string
+	FluxKustomizationName      string
+	FluxKustomizationNamespace string
+	GenesisURLPrefixes         []string
+	AllowedImageRepositories   map[string]struct{}
+	MaxStorage                 resource.Quantity
 }
 
 const (
@@ -41,20 +44,23 @@ const (
 // FromEnv builds a fail-closed policy from the tenant operator Deployment.
 func FromEnv() (Policy, error) {
 	values := map[string]string{
-		"OPERATOR_NAMESPACE":                os.Getenv("OPERATOR_NAMESPACE"),
-		"TENANT_RESOURCE_NAME_PREFIX":       os.Getenv("TENANT_RESOURCE_NAME_PREFIX"),
-		"TENANT_REPLICAS":                   os.Getenv("TENANT_REPLICAS"),
-		"TENANT_SERVICE_ACCOUNT":            os.Getenv("TENANT_SERVICE_ACCOUNT"),
-		"TENANT_STORAGE_CLASS":              os.Getenv("TENANT_STORAGE_CLASS"),
-		"TENANT_STORAGE_MODE":               os.Getenv("TENANT_STORAGE_MODE"),
-		"TENANT_SOURCE_PVC":                 os.Getenv("TENANT_SOURCE_PVC"),
-		"TENANT_GENESIS_URL_PREFIXES":       os.Getenv("TENANT_GENESIS_URL_PREFIXES"),
-		"TENANT_ALLOWED_IMAGE_REPOSITORIES": os.Getenv("TENANT_ALLOWED_IMAGE_REPOSITORIES"),
-		"TENANT_MAX_STORAGE":                os.Getenv("TENANT_MAX_STORAGE"),
+		"OPERATOR_NAMESPACE":                  os.Getenv("OPERATOR_NAMESPACE"),
+		"TENANT_RESOURCE_NAME_PREFIX":         os.Getenv("TENANT_RESOURCE_NAME_PREFIX"),
+		"TENANT_REPLICAS":                     os.Getenv("TENANT_REPLICAS"),
+		"TENANT_SERVICE_ACCOUNT":              os.Getenv("TENANT_SERVICE_ACCOUNT"),
+		"TENANT_STORAGE_CLASS":                os.Getenv("TENANT_STORAGE_CLASS"),
+		"TENANT_STORAGE_MODE":                 os.Getenv("TENANT_STORAGE_MODE"),
+		"TENANT_SOURCE_PVC":                   os.Getenv("TENANT_SOURCE_PVC"),
+		"TENANT_FLUX_KUSTOMIZATION_NAME":      os.Getenv("TENANT_FLUX_KUSTOMIZATION_NAME"),
+		"TENANT_FLUX_KUSTOMIZATION_NAMESPACE": os.Getenv("TENANT_FLUX_KUSTOMIZATION_NAMESPACE"),
+		"TENANT_GENESIS_URL_PREFIXES":         os.Getenv("TENANT_GENESIS_URL_PREFIXES"),
+		"TENANT_ALLOWED_IMAGE_REPOSITORIES":   os.Getenv("TENANT_ALLOWED_IMAGE_REPOSITORIES"),
+		"TENANT_MAX_STORAGE":                  os.Getenv("TENANT_MAX_STORAGE"),
 	}
 	for _, key := range []string{
 		"OPERATOR_NAMESPACE", "TENANT_RESOURCE_NAME_PREFIX", "TENANT_REPLICAS",
 		"TENANT_SERVICE_ACCOUNT", "TENANT_STORAGE_CLASS", "TENANT_STORAGE_MODE",
+		"TENANT_FLUX_KUSTOMIZATION_NAME", "TENANT_FLUX_KUSTOMIZATION_NAMESPACE",
 		"TENANT_GENESIS_URL_PREFIXES", "TENANT_ALLOWED_IMAGE_REPOSITORIES", "TENANT_MAX_STORAGE",
 	} {
 		value := values[key]
@@ -97,16 +103,18 @@ func FromEnv() (Policy, error) {
 		return Policy{}, err
 	}
 	return Policy{
-		Namespace:                values["OPERATOR_NAMESPACE"],
-		ResourceNamePrefix:       resourceNamePrefix,
-		Replicas:                 int32(replicas),
-		ServiceAccountName:       values["TENANT_SERVICE_ACCOUNT"],
-		StorageClassName:         values["TENANT_STORAGE_CLASS"],
-		StorageMode:              storageMode,
-		SourcePVCName:            values["TENANT_SOURCE_PVC"],
-		GenesisURLPrefixes:       genesisURLPrefixes,
-		AllowedImageRepositories: imageRepositories,
-		MaxStorage:               maxStorage,
+		Namespace:                  values["OPERATOR_NAMESPACE"],
+		ResourceNamePrefix:         resourceNamePrefix,
+		Replicas:                   int32(replicas),
+		ServiceAccountName:         values["TENANT_SERVICE_ACCOUNT"],
+		StorageClassName:           values["TENANT_STORAGE_CLASS"],
+		StorageMode:                storageMode,
+		SourcePVCName:              values["TENANT_SOURCE_PVC"],
+		FluxKustomizationName:      values["TENANT_FLUX_KUSTOMIZATION_NAME"],
+		FluxKustomizationNamespace: values["TENANT_FLUX_KUSTOMIZATION_NAMESPACE"],
+		GenesisURLPrefixes:         genesisURLPrefixes,
+		AllowedImageRepositories:   imageRepositories,
+		MaxStorage:                 maxStorage,
 	}, nil
 }
 
@@ -283,7 +291,7 @@ func (p Policy) Validate(crd *cosmosv1.CosmosFullNode) error {
 	reject(crd.Namespace != p.Namespace, fmt.Sprintf("metadata.namespace must be %q", p.Namespace))
 	reject(!strings.HasPrefix(crd.Name, p.ResourceNamePrefix),
 		fmt.Sprintf("metadata.name must start with the platform prefix %q", p.ResourceNamePrefix))
-	reject(len(crd.Labels) != 0, "metadata.labels is forbidden")
+	p.validateObjectLabels(crd.Labels, &violations)
 	reject(len(crd.Annotations) != 0, "metadata.annotations is forbidden")
 	reject(crd.Spec.Replicas != p.Replicas, fmt.Sprintf("spec.replicas must be %d", p.Replicas))
 	reject(crd.Spec.Ordinals.Start != 0, "spec.ordinals.start must be 0")
@@ -307,6 +315,22 @@ func (p Policy) Validate(crd *cosmosv1.CosmosFullNode) error {
 	}
 	sort.Strings(violations)
 	return fmt.Errorf("tenant policy violations: %s", strings.Join(violations, "; "))
+}
+
+func (p Policy) validateObjectLabels(labels map[string]string, violations *[]string) {
+	reject := appendViolation(violations)
+	for key, value := range labels {
+		switch key {
+		case kube.FluxKustomizationNameLabel:
+			reject(value != p.FluxKustomizationName,
+				fmt.Sprintf("metadata.labels[%q] must be %q", key, p.FluxKustomizationName))
+		case kube.FluxKustomizationNamespaceLabel:
+			reject(value != p.FluxKustomizationNamespace,
+				fmt.Sprintf("metadata.labels[%q] must be %q", key, p.FluxKustomizationNamespace))
+		default:
+			reject(true, fmt.Sprintf("metadata.labels[%q] is forbidden", key))
+		}
+	}
 }
 
 func (p Policy) validatePodTemplate(spec cosmosv1.PodSpec, violations *[]string) {

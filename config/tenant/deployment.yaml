@@ -58,6 +58,12 @@ spec:
           value: REPLACE-ME
         - name: TENANT_SOURCE_PVC
           value: ""
+        # Exact Flux inventory owner accepted on tenant CR metadata. These
+        # labels are validated but never propagated to child resources.
+        - name: TENANT_FLUX_KUSTOMIZATION_NAME
+          value: REPLACE-ME
+        - name: TENANT_FLUX_KUSTOMIZATION_NAMESPACE
+          value: REPLACE-ME
         # Comma-separated URL prefixes below which the tenant may select a
         # genesis object. The policy compares parsed scheme, host, port and
         # normalized path boundaries; redirects are disabled by the downloader.
