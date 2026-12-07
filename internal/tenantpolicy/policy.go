@@ -25,8 +25,10 @@ type Policy struct {
 	Namespace                  string
 	ResourceNamePrefix         string
 	Replicas                   int32
+	AllowPause                 bool
 	ServiceAccountName         string
 	StorageClassName           string
+	PausedStorageClasses       map[string]struct{}
 	StorageMode                string
 	SourcePVCName              string
 	FluxKustomizationName      string
@@ -47,8 +49,10 @@ func FromEnv() (Policy, error) {
 		"OPERATOR_NAMESPACE":                  os.Getenv("OPERATOR_NAMESPACE"),
 		"TENANT_RESOURCE_NAME_PREFIX":         os.Getenv("TENANT_RESOURCE_NAME_PREFIX"),
 		"TENANT_REPLICAS":                     os.Getenv("TENANT_REPLICAS"),
+		"TENANT_ALLOW_PAUSE":                  os.Getenv("TENANT_ALLOW_PAUSE"),
 		"TENANT_SERVICE_ACCOUNT":              os.Getenv("TENANT_SERVICE_ACCOUNT"),
 		"TENANT_STORAGE_CLASS":                os.Getenv("TENANT_STORAGE_CLASS"),
+		"TENANT_PAUSED_STORAGE_CLASSES":       os.Getenv("TENANT_PAUSED_STORAGE_CLASSES"),
 		"TENANT_STORAGE_MODE":                 os.Getenv("TENANT_STORAGE_MODE"),
 		"TENANT_SOURCE_PVC":                   os.Getenv("TENANT_SOURCE_PVC"),
 		"TENANT_FLUX_KUSTOMIZATION_NAME":      os.Getenv("TENANT_FLUX_KUSTOMIZATION_NAME"),
@@ -73,6 +77,14 @@ func FromEnv() (Policy, error) {
 	if err != nil || replicas <= 0 {
 		return Policy{}, fmt.Errorf("TENANT_REPLICAS must be a positive integer")
 	}
+	allowPause := false
+	switch values["TENANT_ALLOW_PAUSE"] {
+	case "", "false":
+	case "true":
+		allowPause = true
+	default:
+		return Policy{}, fmt.Errorf("TENANT_ALLOW_PAUSE must be true or false")
+	}
 
 	storageMode := values["TENANT_STORAGE_MODE"]
 	if storageMode != StorageModeEmpty && storageMode != StorageModePVCClone {
@@ -83,6 +95,10 @@ func FromEnv() (Policy, error) {
 	}
 	if storageMode == StorageModeEmpty && strings.TrimSpace(values["TENANT_SOURCE_PVC"]) != "" {
 		return Policy{}, fmt.Errorf("TENANT_SOURCE_PVC must be empty when TENANT_STORAGE_MODE is %q", StorageModeEmpty)
+	}
+	pausedStorageClasses, err := parsePausedStorageClasses(values["TENANT_PAUSED_STORAGE_CLASSES"])
+	if err != nil {
+		return Policy{}, err
 	}
 
 	maxStorage, err := resource.ParseQuantity(values["TENANT_MAX_STORAGE"])
@@ -106,8 +122,10 @@ func FromEnv() (Policy, error) {
 		Namespace:                  values["OPERATOR_NAMESPACE"],
 		ResourceNamePrefix:         resourceNamePrefix,
 		Replicas:                   int32(replicas),
+		AllowPause:                 allowPause,
 		ServiceAccountName:         values["TENANT_SERVICE_ACCOUNT"],
 		StorageClassName:           values["TENANT_STORAGE_CLASS"],
+		PausedStorageClasses:       pausedStorageClasses,
 		StorageMode:                storageMode,
 		SourcePVCName:              values["TENANT_SOURCE_PVC"],
 		FluxKustomizationName:      values["TENANT_FLUX_KUSTOMIZATION_NAME"],
@@ -116,6 +134,21 @@ func FromEnv() (Policy, error) {
 		AllowedImageRepositories:   imageRepositories,
 		MaxStorage:                 maxStorage,
 	}, nil
+}
+
+func parsePausedStorageClasses(raw string) (map[string]struct{}, error) {
+	result := map[string]struct{}{}
+	for _, value := range strings.Split(raw, ",") {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if value != strings.ToLower(value) || !safeToken(value, false) {
+			return nil, fmt.Errorf("TENANT_PAUSED_STORAGE_CLASSES contains invalid storage class %q", value)
+		}
+		result[value] = struct{}{}
+	}
+	return result, nil
 }
 
 func validateResourceNamePrefix(value string) error {
@@ -293,7 +326,8 @@ func (p Policy) Validate(crd *cosmosv1.CosmosFullNode) error {
 		fmt.Sprintf("metadata.name must start with the platform prefix %q", p.ResourceNamePrefix))
 	p.validateObjectLabels(crd.Labels, &violations)
 	reject(len(crd.Annotations) != 0, "metadata.annotations is forbidden")
-	reject(crd.Spec.Replicas != p.Replicas, fmt.Sprintf("spec.replicas must be %d", p.Replicas))
+	replicasAllowed := crd.Spec.Replicas == p.Replicas || (p.AllowPause && crd.Spec.Replicas == 0)
+	reject(!replicasAllowed, fmt.Sprintf("spec.replicas must be %d%s", p.Replicas, pauseSuffix(p.AllowPause)))
 	reject(crd.Spec.Ordinals.Start != 0, "spec.ordinals.start must be 0")
 	reject(crd.Spec.Type != cosmosv1.FullNode, "spec.type must be FullNode")
 	reject(crd.Spec.RetentionPolicy == nil || *crd.Spec.RetentionPolicy != cosmosv1.RetentionPolicyRetain,
@@ -308,13 +342,20 @@ func (p Policy) Validate(crd *cosmosv1.CosmosFullNode) error {
 	p.validatePodTemplate(crd.Spec.PodTemplate, &violations)
 	p.validateChain(crd.Spec.ChainSpec, &violations)
 	p.validateService(crd.Spec.Service, &violations)
-	p.validatePVC(crd.Spec.VolumeClaimTemplate, &violations)
+	p.validatePVC(crd.Spec.VolumeClaimTemplate, p.AllowPause && crd.Spec.Replicas == 0, &violations)
 
 	if len(violations) == 0 {
 		return nil
 	}
 	sort.Strings(violations)
 	return fmt.Errorf("tenant policy violations: %s", strings.Join(violations, "; "))
+}
+
+func pauseSuffix(allowPause bool) string {
+	if allowPause {
+		return " or 0 to pause"
+	}
+	return ""
 }
 
 func (p Policy) validateObjectLabels(labels map[string]string, violations *[]string) {
@@ -420,11 +461,16 @@ func (p Policy) validateService(spec cosmosv1.ServiceSpec, violations *[]string)
 	}
 }
 
-func (p Policy) validatePVC(spec cosmosv1.PersistentVolumeClaimSpec, violations *[]string) {
+func (p Policy) validatePVC(spec cosmosv1.PersistentVolumeClaimSpec, paused bool, violations *[]string) {
 	reject := appendViolation(violations)
 	reject(len(spec.Metadata.Labels) != 0 || len(spec.Metadata.Annotations) != 0, "spec.volumeClaimTemplate.metadata is forbidden")
-	reject(spec.StorageClassName != p.StorageClassName,
-		fmt.Sprintf("spec.volumeClaimTemplate.storageClassName must be %q", p.StorageClassName))
+	storageClassAllowed := spec.StorageClassName == p.StorageClassName
+	if paused {
+		_, storageClassAllowedWhilePaused := p.PausedStorageClasses[spec.StorageClassName]
+		storageClassAllowed = storageClassAllowed || storageClassAllowedWhilePaused
+	}
+	reject(!storageClassAllowed,
+		fmt.Sprintf("spec.volumeClaimTemplate.storageClassName must be active class %q or a platform-approved paused legacy class", p.StorageClassName))
 	requested, ok := spec.Resources.Requests[corev1.ResourceStorage]
 	reject(!ok || requested.Sign() <= 0, "spec.volumeClaimTemplate.resources.requests.storage must be positive")
 	reject(ok && requested.Cmp(p.MaxStorage) > 0,

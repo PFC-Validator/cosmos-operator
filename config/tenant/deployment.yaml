@@ -47,10 +47,18 @@ spec:
           value: REPLACE-ME
         - name: TENANT_REPLICAS
           value: REPLACE-ME
+        # Optional and fail-closed. When true, the tenant may set replicas to
+        # zero to stop node Pods while Retain keeps existing PVCs.
+        - name: TENANT_ALLOW_PAUSE
+          value: "false"
         - name: TENANT_SERVICE_ACCOUNT
           value: tenant-cosmos-node
         - name: TENANT_STORAGE_CLASS
           value: REPLACE-ME
+        # Optional comma-separated legacy classes accepted only while a CR is
+        # paused at replicas zero. They can never back a running tenant Pod.
+        - name: TENANT_PAUSED_STORAGE_CLASSES
+          value: ""
         # Use `empty` for a fresh network bootstrapped from the approved
         # genesis URL. Use `pvc-clone` only with a CSI driver that supports
         # volume cloning and set TENANT_SOURCE_PVC below.
