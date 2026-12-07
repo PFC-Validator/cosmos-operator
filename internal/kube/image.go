@@ -14,5 +14,10 @@ func ParseImageVersion(imageRef string) string {
 	if v == "" {
 		v = "latest"
 	}
-	return v
+	// The parsed version is used as app.kubernetes.io/version on every child
+	// resource. OCI digests are 64 hexadecimal characters, while Kubernetes
+	// label values are limited to 63 characters. Normalize the value here so
+	// builders that do not otherwise rewrite ObjectMeta cannot emit an invalid
+	// Service, ServiceAccount, Role, or RoleBinding.
+	return trimMiddle(v, 63)
 }
