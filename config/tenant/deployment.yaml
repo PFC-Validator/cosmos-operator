@@ -43,22 +43,40 @@ spec:
               fieldPath: metadata.namespace
         # The platform overlay MUST replace every TENANT_* value. They form the
         # immutable allowlist checked before the manager mutates child objects.
-        - name: TENANT_RESOURCE_NAME
+        - name: TENANT_RESOURCE_NAMES
+          value: REPLACE-ME
+        - name: TENANT_REPLICAS
           value: REPLACE-ME
         - name: TENANT_SERVICE_ACCOUNT
           value: tenant-cosmos-node
         - name: TENANT_STORAGE_CLASS
           value: REPLACE-ME
-        - name: TENANT_SOURCE_PVC
+        # Use `empty` for a fresh network bootstrapped from the approved
+        # genesis URL. Use `pvc-clone` only with a CSI driver that supports
+        # volume cloning and set TENANT_SOURCE_PVC below.
+        - name: TENANT_STORAGE_MODE
           value: REPLACE-ME
+        - name: TENANT_SOURCE_PVC
+          value: ""
         - name: TENANT_CHAIN_ID
+          value: REPLACE-ME
+        - name: TENANT_NETWORK
           value: REPLACE-ME
         - name: TENANT_BINARY
           value: REPLACE-ME
         - name: TENANT_HOME_DIR
           value: REPLACE-ME
-        - name: TENANT_ALLOWED_IMAGE_REPOSITORIES
+        - name: TENANT_GENESIS_URL
           value: REPLACE-ME
+        # Comma-separated complete image references. Repository-only entries
+        # and mutable tags are rejected; every value must include @sha256:.
+        - name: TENANT_ALLOWED_IMAGES
+          value: REPLACE-ME
+        # Optional comma-separated exact <node-id>@<host>:<port> entries.
+        # Entries may identify local Services or explicitly approved external
+        # operators; each tenant CR may select only a subset of this allowlist.
+        - name: TENANT_ALLOWED_PERSISTENT_PEERS
+          value: ""
         - name: TENANT_MAX_STORAGE
           value: REPLACE-ME
         ports:
