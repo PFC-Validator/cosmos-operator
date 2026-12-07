@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
+	"github.com/bryanlabs/cosmos-operator/internal/kube"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -19,12 +20,14 @@ const (
 
 func testPolicy() Policy {
 	return Policy{
-		Namespace:          "pledgeway-network",
-		ResourceNamePrefix: "val-",
-		Replicas:           1,
-		ServiceAccountName: "tenant-cosmos-node",
-		StorageClassName:   "ssd-thin-retain",
-		StorageMode:        StorageModeEmpty,
+		Namespace:                  "pledgeway-network",
+		ResourceNamePrefix:         "val-",
+		Replicas:                   1,
+		ServiceAccountName:         "tenant-cosmos-node",
+		StorageClassName:           "ssd-thin-retain",
+		StorageMode:                StorageModeEmpty,
+		FluxKustomizationName:      "pledgeway-network-nodes",
+		FluxKustomizationNamespace: "flux-system",
 		GenesisURLPrefixes: []string{
 			"http://pledgeway-genesis.pledgeway-network.svc.cluster.local/genesis/",
 		},
@@ -91,6 +94,22 @@ func TestPolicyAcceptsRestrictedRehearsal(t *testing.T) {
 	require.NoError(t, testPolicy().Validate(validCR()))
 }
 
+func TestPolicyAcceptsOnlyConfiguredFluxInventoryLabels(t *testing.T) {
+	crd := validCR()
+	crd.Labels = map[string]string{
+		kube.FluxKustomizationNameLabel:      "pledgeway-network-nodes",
+		kube.FluxKustomizationNamespaceLabel: "flux-system",
+	}
+	require.NoError(t, testPolicy().Validate(crd))
+
+	crd.Labels[kube.FluxKustomizationNameLabel] = "another-tenant"
+	require.ErrorContains(t, testPolicy().Validate(crd), `must be "pledgeway-network-nodes"`)
+
+	crd.Labels[kube.FluxKustomizationNameLabel] = "pledgeway-network-nodes"
+	crd.Labels["tenant.example/escape"] = "true"
+	require.ErrorContains(t, testPolicy().Validate(crd), `metadata.labels["tenant.example/escape"] is forbidden`)
+}
+
 func TestPolicyAcceptsTaggedDigestReference(t *testing.T) {
 	crd := validCR()
 	crd.Spec.PodTemplate.Image = "ghcr.io/pfc-developer/heighliner/terra:v3.0.0" + digest
@@ -128,16 +147,18 @@ func TestPolicyAcceptsSyntacticallyValidTenantPeers(t *testing.T) {
 
 func TestFromEnvFailsClosed(t *testing.T) {
 	values := map[string]string{
-		"OPERATOR_NAMESPACE":                "pledgeway-network",
-		"TENANT_RESOURCE_NAME_PREFIX":       "val-",
-		"TENANT_REPLICAS":                   "1",
-		"TENANT_SERVICE_ACCOUNT":            "tenant-cosmos-node",
-		"TENANT_STORAGE_CLASS":              "ssd-thin-retain",
-		"TENANT_STORAGE_MODE":               "empty",
-		"TENANT_SOURCE_PVC":                 "",
-		"TENANT_GENESIS_URL_PREFIXES":       "http://pledgeway-genesis.pledgeway-network.svc.cluster.local/genesis/",
-		"TENANT_ALLOWED_IMAGE_REPOSITORIES": "ghcr.io/pfc-developer/heighliner/terra",
-		"TENANT_MAX_STORAGE":                "250Gi",
+		"OPERATOR_NAMESPACE":                  "pledgeway-network",
+		"TENANT_RESOURCE_NAME_PREFIX":         "val-",
+		"TENANT_REPLICAS":                     "1",
+		"TENANT_SERVICE_ACCOUNT":              "tenant-cosmos-node",
+		"TENANT_STORAGE_CLASS":                "ssd-thin-retain",
+		"TENANT_STORAGE_MODE":                 "empty",
+		"TENANT_SOURCE_PVC":                   "",
+		"TENANT_FLUX_KUSTOMIZATION_NAME":      "pledgeway-network-nodes",
+		"TENANT_FLUX_KUSTOMIZATION_NAMESPACE": "flux-system",
+		"TENANT_GENESIS_URL_PREFIXES":         "http://pledgeway-genesis.pledgeway-network.svc.cluster.local/genesis/",
+		"TENANT_ALLOWED_IMAGE_REPOSITORIES":   "ghcr.io/pfc-developer/heighliner/terra",
+		"TENANT_MAX_STORAGE":                  "250Gi",
 	}
 	for key, value := range values {
 		t.Setenv(key, value)
@@ -158,6 +179,7 @@ func TestFromEnvRequiresSourceOnlyForPVCClone(t *testing.T) {
 		"OPERATOR_NAMESPACE": "pledgeway-network", "TENANT_RESOURCE_NAME_PREFIX": "val-",
 		"TENANT_REPLICAS": "1", "TENANT_SERVICE_ACCOUNT": "tenant-cosmos-node",
 		"TENANT_STORAGE_CLASS": "ssd-thin-retain", "TENANT_STORAGE_MODE": "pvc-clone",
+		"TENANT_FLUX_KUSTOMIZATION_NAME": "pledgeway-network-nodes", "TENANT_FLUX_KUSTOMIZATION_NAMESPACE": "flux-system",
 		"TENANT_GENESIS_URL_PREFIXES":       "http://pledgeway-genesis.pledgeway-network.svc.cluster.local/genesis/",
 		"TENANT_ALLOWED_IMAGE_REPOSITORIES": "ghcr.io/pfc-developer/heighliner/terra",
 		"TENANT_MAX_STORAGE":                "250Gi",

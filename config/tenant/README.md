@@ -21,6 +21,8 @@ version-check containers that hold the projected API token run that exact digest
 | `TENANT_STORAGE_CLASS` | StorageClass permitted for the working PVC |
 | `TENANT_STORAGE_MODE` | `empty` for a fresh network, or `pvc-clone` for a CSI-backed clone |
 | `TENANT_SOURCE_PVC` | Exact source PVC in `pvc-clone` mode; must be empty in `empty` mode |
+| `TENANT_FLUX_KUSTOMIZATION_NAME` | Exact Flux Kustomization name permitted in the CR inventory label |
+| `TENANT_FLUX_KUSTOMIZATION_NAMESPACE` | Exact Flux Kustomization namespace permitted in the CR inventory label |
 | `TENANT_GENESIS_URL_PREFIXES` | Comma-separated platform-approved URL prefixes for tenant-selected genesis objects |
 | `TENANT_ALLOWED_IMAGE_REPOSITORIES` | Comma-separated exact registry/repository paths; every selected image still requires `@sha256:` |
 | `TENANT_MAX_STORAGE` | Maximum working PVC request |
@@ -60,8 +62,10 @@ This is one defense layer, not the whole tenant boundary. The platform repositor
 Pod Security, gVisor/runtime policy if desired, ResourceQuota/LimitRange, default-deny NetworkPolicy
 with only required DNS/API egress, registry credentials on the runtime ServiceAccount, and
 admission rules preventing the tenant from modifying the operator or RBAC resources. Tenant CR
-labels and annotations are forbidden because the operator propagates them to child resources and
-platform network policy must be able to trust the operator-owned labels.
+annotations and arbitrary labels are forbidden because platform network policy must be able to
+trust the operator-owned child labels. The only accepted CR labels are the two exact Flux inventory
+labels configured by the platform. The operator validates their values and deliberately does not
+propagate them to Pods, PVCs, Services, ConfigMaps or other children.
 
 Tenant CRs may select syntactically valid persistent peers. Seeds, custom listen addresses and
 peer-ID overrides remain forbidden. The namespace network boundary remains authoritative: permit

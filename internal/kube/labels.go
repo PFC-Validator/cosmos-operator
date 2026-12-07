@@ -20,6 +20,12 @@ const (
 	OrdinalAnnotation = "app.kubernetes.io/ordinal"
 
 	BelongsToLabel = "cosmos.strange.love/belongs-to"
+
+	// Flux inventory labels identify the Kustomization that owns a declared
+	// object. They are controller metadata, not application labels, and must
+	// never be copied from a CosmosFullNode onto its child resources.
+	FluxKustomizationNameLabel      = "kustomize.toolkit.fluxcd.io/name"
+	FluxKustomizationNamespaceLabel = "kustomize.toolkit.fluxcd.io/namespace"
 )
 
 // Fields.

@@ -31,6 +31,9 @@ func defaultLabels(crd *cosmosv1.CosmosFullNode, kvPairs ...string) map[string]s
 		typeLabel:            string(nodeType),
 	}
 	for k, v := range crd.Labels {
+		if k == kube.FluxKustomizationNameLabel || k == kube.FluxKustomizationNamespaceLabel {
+			continue
+		}
 		labels[k] = v
 	}
 	for i := 0; i < len(kvPairs); i += 2 {
