@@ -108,6 +108,24 @@ func TestPolicyPauseRequiresExplicitPlatformEnablementAndRetain(t *testing.T) {
 	require.ErrorContains(t, policy.Validate(crd), "spec.volumeRetentionPolicy must be Retain")
 }
 
+func TestPolicyAllowsLegacyStorageOnlyWhilePaused(t *testing.T) {
+	policy := testPolicy()
+	policy.AllowPause = true
+	policy.StorageClassName = "ssd-persistent-block-store-retain"
+	policy.PausedStorageClasses = map[string]struct{}{"ssd-thin-retain": {}}
+
+	crd := validCR()
+	crd.Spec.Replicas = 0
+	require.NoError(t, policy.Validate(crd))
+
+	crd.Spec.Replicas = 1
+	require.ErrorContains(t, policy.Validate(crd), `must be active class "ssd-persistent-block-store-retain"`)
+
+	crd.Spec.Replicas = 0
+	crd.Spec.VolumeClaimTemplate.StorageClassName = "unapproved-retain"
+	require.ErrorContains(t, policy.Validate(crd), `must be active class "ssd-persistent-block-store-retain"`)
+}
+
 func TestPolicyAcceptsOnlyConfiguredFluxInventoryLabels(t *testing.T) {
 	crd := validCR()
 	crd.Labels = map[string]string{
@@ -167,6 +185,7 @@ func TestFromEnvFailsClosed(t *testing.T) {
 		"TENANT_ALLOW_PAUSE":                  "true",
 		"TENANT_SERVICE_ACCOUNT":              "tenant-cosmos-node",
 		"TENANT_STORAGE_CLASS":                "ssd-thin-retain",
+		"TENANT_PAUSED_STORAGE_CLASSES":       "ssd-legacy-retain,ssd-old-retain",
 		"TENANT_STORAGE_MODE":                 "empty",
 		"TENANT_SOURCE_PVC":                   "",
 		"TENANT_FLUX_KUSTOMIZATION_NAME":      "pledgeway-network-nodes",
@@ -183,6 +202,7 @@ func TestFromEnvFailsClosed(t *testing.T) {
 	require.Equal(t, "val-", policy.ResourceNamePrefix)
 	require.Equal(t, int32(1), policy.Replicas)
 	require.True(t, policy.AllowPause)
+	require.Contains(t, policy.PausedStorageClasses, "ssd-legacy-retain")
 	require.Contains(t, policy.AllowedImageRepositories, "ghcr.io/pfc-developer/heighliner/terra")
 
 	t.Setenv("TENANT_REPLICAS", "0")
@@ -193,6 +213,11 @@ func TestFromEnvFailsClosed(t *testing.T) {
 	t.Setenv("TENANT_ALLOW_PAUSE", "yes")
 	_, err = FromEnv()
 	require.EqualError(t, err, "TENANT_ALLOW_PAUSE must be true or false")
+
+	t.Setenv("TENANT_ALLOW_PAUSE", "true")
+	t.Setenv("TENANT_PAUSED_STORAGE_CLASSES", "Not-A-Storage-Class")
+	_, err = FromEnv()
+	require.EqualError(t, err, `TENANT_PAUSED_STORAGE_CLASSES contains invalid storage class "Not-A-Storage-Class"`)
 }
 
 func TestFromEnvRequiresSourceOnlyForPVCClone(t *testing.T) {

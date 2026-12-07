@@ -20,6 +20,7 @@ version-check containers that hold the projected API token run that exact digest
 | `TENANT_ALLOW_PAUSE` | Optional `true` permits `replicas: 0`; omitted or `false` keeps the exact replica count mandatory |
 | `TENANT_SERVICE_ACCOUNT` | Pre-provisioned identity for node pods |
 | `TENANT_STORAGE_CLASS` | StorageClass permitted for the working PVC |
+| `TENANT_PAUSED_STORAGE_CLASSES` | Optional comma-separated legacy StorageClasses accepted only while a CR is paused at zero replicas |
 | `TENANT_STORAGE_MODE` | `empty` for a fresh network, or `pvc-clone` for a CSI-backed clone |
 | `TENANT_SOURCE_PVC` | Exact source PVC in `pvc-clone` mode; must be empty in `empty` mode |
 | `TENANT_FLUX_KUSTOMIZATION_NAME` | Exact Flux Kustomization name permitted in the CR inventory label |
@@ -42,6 +43,11 @@ working PVCs and externally managed identity Secrets. Returning to the platform 
 reuses those claims and identities. The platform should verify chain/signing state before pausing or
 resuming a validator; this switch prevents a second process from being created but does not itself
 prove that an external signer is quiescent.
+
+For a non-destructive storage migration, the platform may set the new active class in
+`TENANT_STORAGE_CLASS` and list old classes in `TENANT_PAUSED_STORAGE_CLASSES`. A legacy class is
+valid only while that CR is paused; attempting to run it is rejected. This allows old CRs and claims
+to remain recorded while separately named replacement slots use the new active class.
 
 Before a tenant node can reconcile, an external secret controller must materialize one Secret per
 instance named `<cr-name>-0-identity` (or the corresponding ordinal). It must contain
