@@ -6,8 +6,10 @@ package tenantpolicy
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
@@ -15,38 +17,73 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
-// Policy is the platform-owned allowlist for one tenant-managed full node.
+// Policy is the platform-owned allowlist for a bounded set of tenant-managed full nodes.
 type Policy struct {
-	Namespace                string
-	ResourceName             string
-	ServiceAccountName       string
-	StorageClassName         string
-	SourcePVCName            string
-	ChainID                  string
-	Binary                   string
-	HomeDir                  string
-	AllowedImageRepositories map[string]struct{}
-	MaxStorage               resource.Quantity
+	Namespace          string
+	ResourceNames      map[string]struct{}
+	Replicas           int32
+	ServiceAccountName string
+	StorageClassName   string
+	StorageMode        string
+	SourcePVCName      string
+	ChainID            string
+	Network            string
+	Binary             string
+	HomeDir            string
+	GenesisURL         string
+	AllowedImages      map[string]struct{}
+	MaxStorage         resource.Quantity
 }
+
+const (
+	StorageModeEmpty    = "empty"
+	StorageModePVCClone = "pvc-clone"
+)
 
 // FromEnv builds a fail-closed policy from the tenant operator Deployment.
 func FromEnv() (Policy, error) {
 	values := map[string]string{
-		"OPERATOR_NAMESPACE":                os.Getenv("OPERATOR_NAMESPACE"),
-		"TENANT_RESOURCE_NAME":              os.Getenv("TENANT_RESOURCE_NAME"),
-		"TENANT_SERVICE_ACCOUNT":            os.Getenv("TENANT_SERVICE_ACCOUNT"),
-		"TENANT_STORAGE_CLASS":              os.Getenv("TENANT_STORAGE_CLASS"),
-		"TENANT_SOURCE_PVC":                 os.Getenv("TENANT_SOURCE_PVC"),
-		"TENANT_CHAIN_ID":                   os.Getenv("TENANT_CHAIN_ID"),
-		"TENANT_BINARY":                     os.Getenv("TENANT_BINARY"),
-		"TENANT_HOME_DIR":                   os.Getenv("TENANT_HOME_DIR"),
-		"TENANT_ALLOWED_IMAGE_REPOSITORIES": os.Getenv("TENANT_ALLOWED_IMAGE_REPOSITORIES"),
-		"TENANT_MAX_STORAGE":                os.Getenv("TENANT_MAX_STORAGE"),
+		"OPERATOR_NAMESPACE":     os.Getenv("OPERATOR_NAMESPACE"),
+		"TENANT_RESOURCE_NAMES":  os.Getenv("TENANT_RESOURCE_NAMES"),
+		"TENANT_REPLICAS":        os.Getenv("TENANT_REPLICAS"),
+		"TENANT_SERVICE_ACCOUNT": os.Getenv("TENANT_SERVICE_ACCOUNT"),
+		"TENANT_STORAGE_CLASS":   os.Getenv("TENANT_STORAGE_CLASS"),
+		"TENANT_STORAGE_MODE":    os.Getenv("TENANT_STORAGE_MODE"),
+		"TENANT_SOURCE_PVC":      os.Getenv("TENANT_SOURCE_PVC"),
+		"TENANT_CHAIN_ID":        os.Getenv("TENANT_CHAIN_ID"),
+		"TENANT_NETWORK":         os.Getenv("TENANT_NETWORK"),
+		"TENANT_BINARY":          os.Getenv("TENANT_BINARY"),
+		"TENANT_HOME_DIR":        os.Getenv("TENANT_HOME_DIR"),
+		"TENANT_GENESIS_URL":     os.Getenv("TENANT_GENESIS_URL"),
+		"TENANT_ALLOWED_IMAGES":  os.Getenv("TENANT_ALLOWED_IMAGES"),
+		"TENANT_MAX_STORAGE":     os.Getenv("TENANT_MAX_STORAGE"),
 	}
-	for key, value := range values {
+	for _, key := range []string{
+		"OPERATOR_NAMESPACE", "TENANT_RESOURCE_NAMES", "TENANT_REPLICAS",
+		"TENANT_SERVICE_ACCOUNT", "TENANT_STORAGE_CLASS", "TENANT_STORAGE_MODE",
+		"TENANT_CHAIN_ID", "TENANT_NETWORK", "TENANT_BINARY", "TENANT_HOME_DIR",
+		"TENANT_GENESIS_URL", "TENANT_ALLOWED_IMAGES", "TENANT_MAX_STORAGE",
+	} {
+		value := values[key]
 		if strings.TrimSpace(value) == "" {
 			return Policy{}, fmt.Errorf("%s is required in tenant mode", key)
 		}
+	}
+
+	replicas, err := strconv.ParseInt(values["TENANT_REPLICAS"], 10, 32)
+	if err != nil || replicas <= 0 {
+		return Policy{}, fmt.Errorf("TENANT_REPLICAS must be a positive integer")
+	}
+
+	storageMode := values["TENANT_STORAGE_MODE"]
+	if storageMode != StorageModeEmpty && storageMode != StorageModePVCClone {
+		return Policy{}, fmt.Errorf("TENANT_STORAGE_MODE must be %q or %q", StorageModeEmpty, StorageModePVCClone)
+	}
+	if storageMode == StorageModePVCClone && strings.TrimSpace(values["TENANT_SOURCE_PVC"]) == "" {
+		return Policy{}, fmt.Errorf("TENANT_SOURCE_PVC is required when TENANT_STORAGE_MODE is %q", StorageModePVCClone)
+	}
+	if storageMode == StorageModeEmpty && strings.TrimSpace(values["TENANT_SOURCE_PVC"]) != "" {
+		return Policy{}, fmt.Errorf("TENANT_SOURCE_PVC must be empty when TENANT_STORAGE_MODE is %q", StorageModeEmpty)
 	}
 
 	maxStorage, err := resource.ParseQuantity(values["TENANT_MAX_STORAGE"])
@@ -54,40 +91,77 @@ func FromEnv() (Policy, error) {
 		return Policy{}, fmt.Errorf("TENANT_MAX_STORAGE must be a positive Kubernetes quantity")
 	}
 
-	images, err := parseSet(values["TENANT_ALLOWED_IMAGE_REPOSITORIES"], "TENANT_ALLOWED_IMAGE_REPOSITORIES")
+	images, err := parseImages(values["TENANT_ALLOWED_IMAGES"])
+	if err != nil {
+		return Policy{}, err
+	}
+	resourceNames, err := parseNames(values["TENANT_RESOURCE_NAMES"])
 	if err != nil {
 		return Policy{}, err
 	}
 	return Policy{
-		Namespace:                values["OPERATOR_NAMESPACE"],
-		ResourceName:             values["TENANT_RESOURCE_NAME"],
-		ServiceAccountName:       values["TENANT_SERVICE_ACCOUNT"],
-		StorageClassName:         values["TENANT_STORAGE_CLASS"],
-		SourcePVCName:            values["TENANT_SOURCE_PVC"],
-		ChainID:                  values["TENANT_CHAIN_ID"],
-		Binary:                   values["TENANT_BINARY"],
-		HomeDir:                  values["TENANT_HOME_DIR"],
-		AllowedImageRepositories: images,
-		MaxStorage:               maxStorage,
+		Namespace:          values["OPERATOR_NAMESPACE"],
+		ResourceNames:      resourceNames,
+		Replicas:           int32(replicas),
+		ServiceAccountName: values["TENANT_SERVICE_ACCOUNT"],
+		StorageClassName:   values["TENANT_STORAGE_CLASS"],
+		StorageMode:        storageMode,
+		SourcePVCName:      values["TENANT_SOURCE_PVC"],
+		ChainID:            values["TENANT_CHAIN_ID"],
+		Network:            values["TENANT_NETWORK"],
+		Binary:             values["TENANT_BINARY"],
+		HomeDir:            values["TENANT_HOME_DIR"],
+		GenesisURL:         values["TENANT_GENESIS_URL"],
+		AllowedImages:      images,
+		MaxStorage:         maxStorage,
 	}, nil
 }
 
-func parseSet(raw, envName string) (map[string]struct{}, error) {
+func parseNames(raw string) (map[string]struct{}, error) {
 	result := map[string]struct{}{}
 	for _, value := range strings.Split(raw, ",") {
 		value = strings.TrimSpace(value)
 		if value == "" {
 			continue
 		}
-		if strings.Contains(value, "@") || strings.Contains(value, " ") {
-			return nil, fmt.Errorf("%s contains invalid repository %q", envName, value)
+		if strings.ContainsAny(value, " /@\t\r\n") {
+			return nil, fmt.Errorf("TENANT_RESOURCE_NAMES contains invalid name %q", value)
 		}
-		result[strings.TrimSuffix(value, "/")] = struct{}{}
+		result[value] = struct{}{}
 	}
 	if len(result) == 0 {
-		return nil, fmt.Errorf("%s must contain at least one repository", envName)
+		return nil, fmt.Errorf("TENANT_RESOURCE_NAMES must contain at least one name")
 	}
 	return result, nil
+}
+
+func parseImages(raw string) (map[string]struct{}, error) {
+	result := map[string]struct{}{}
+	for _, value := range strings.Split(raw, ",") {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if err := validateDigestReference(value); err != nil {
+			return nil, fmt.Errorf("TENANT_ALLOWED_IMAGES contains invalid image %q: %w", value, err)
+		}
+		result[value] = struct{}{}
+	}
+	if len(result) == 0 {
+		return nil, fmt.Errorf("TENANT_ALLOWED_IMAGES must contain at least one digest-pinned image")
+	}
+	return result, nil
+}
+
+func validateDigestReference(image string) error {
+	parts := strings.Split(image, "@sha256:")
+	if len(parts) != 2 || parts[0] == "" || len(parts[1]) != 64 || strings.Trim(parts[1], "0123456789abcdef") != "" {
+		return fmt.Errorf("must be pinned by a lowercase sha256 digest")
+	}
+	if strings.ContainsAny(image, " \t\r\n,") {
+		return fmt.Errorf("contains whitespace or a comma")
+	}
+	return nil
 }
 
 // Validate rejects any capability outside the tenant contract. It is called
@@ -101,8 +175,11 @@ func (p Policy) Validate(crd *cosmosv1.CosmosFullNode) error {
 	}
 
 	reject(crd.Namespace != p.Namespace, fmt.Sprintf("metadata.namespace must be %q", p.Namespace))
-	reject(crd.Name != p.ResourceName, fmt.Sprintf("metadata.name must be %q", p.ResourceName))
-	reject(crd.Spec.Replicas != 1, "spec.replicas must be 1")
+	_, allowedName := p.ResourceNames[crd.Name]
+	reject(!allowedName, fmt.Sprintf("metadata.name %q is not in the platform allowlist", crd.Name))
+	reject(len(crd.Labels) != 0, "metadata.labels is forbidden")
+	reject(len(crd.Annotations) != 0, "metadata.annotations is forbidden")
+	reject(crd.Spec.Replicas != p.Replicas, fmt.Sprintf("spec.replicas must be %d", p.Replicas))
 	reject(crd.Spec.Ordinals.Start != 0, "spec.ordinals.start must be 0")
 	reject(crd.Spec.Type != cosmosv1.FullNode, "spec.type must be FullNode")
 	reject(crd.Spec.RetentionPolicy == nil || *crd.Spec.RetentionPolicy != cosmosv1.RetentionPolicyRetain,
@@ -151,16 +228,22 @@ func (p Policy) validatePodTemplate(spec cosmosv1.PodSpec, violations *[]string)
 func (p Policy) validateChain(spec cosmosv1.ChainSpec, violations *[]string) {
 	reject := appendViolation(violations)
 	reject(spec.ChainID != p.ChainID, fmt.Sprintf("spec.chain.chainID must be %q", p.ChainID))
+	reject(spec.Network != p.Network, fmt.Sprintf("spec.chain.network must be %q", p.Network))
 	reject(spec.Binary != p.Binary, fmt.Sprintf("spec.chain.binary must be %q", p.Binary))
 	reject(spec.HomeDir != p.HomeDir, fmt.Sprintf("spec.chain.homeDir must be %q", p.HomeDir))
 	reject(spec.AddrbookURL != nil || spec.AddrbookScript != nil, "spec.chain addrbook download and scripts are forbidden")
-	reject(spec.GenesisURL != nil || spec.GenesisScript != nil, "spec.chain genesis download and scripts are forbidden; use the approved source PVC")
-	reject(spec.SnapshotURL != nil || spec.SnapshotScript != nil, "spec.chain snapshot download and scripts are forbidden; use the approved source PVC")
+	reject(spec.GenesisURL == nil || *spec.GenesisURL != p.GenesisURL,
+		fmt.Sprintf("spec.chain.genesisURL must be the platform-approved URL %q", p.GenesisURL))
+	reject(spec.GenesisScript != nil, "spec.chain.genesisScript is forbidden")
+	reject(spec.SnapshotURL != nil || spec.SnapshotScript != nil, "spec.chain snapshot downloads and scripts are forbidden")
 	reject(len(spec.AdditionalInitArgs) != 0, "spec.chain.additionalInitArgs is forbidden")
 	reject(len(spec.AdditionalStartArgs) != 0, "spec.chain.additionalStartArgs is forbidden")
 	reject(spec.PrivvalSleepSeconds != nil, "spec.chain.privvalSleepSeconds is forbidden")
-	reject(spec.Comet.PersistentPeers != "" || spec.Comet.Seeds != "" || spec.Comet.PrivatePeerIDs != "" || spec.Comet.UnconditionalPeerIDs != "",
-		"spec.chain.config peer and seed configuration is forbidden")
+	reject(spec.Comet.P2PListenAddress != "", "spec.chain.config.p2pListenAddress is platform controlled")
+	reject(spec.Comet.RPCListenAddress != "", "spec.chain.config.rpcListenAddress is platform controlled")
+	p.validatePersistentPeers(spec.Comet.PersistentPeers, violations)
+	reject(spec.Comet.Seeds != "" || spec.Comet.PrivatePeerIDs != "" || spec.Comet.UnconditionalPeerIDs != "",
+		"spec.chain.config seeds and peer ID overrides are forbidden")
 	reject(spec.Comet.MaxInboundPeers != nil || spec.Comet.MaxOutboundPeers != nil, "spec.chain.config peer limits are platform controlled")
 	reject(len(spec.Comet.CorsAllowedOrigins) != 0, "spec.chain.config.corsAllowedOrigins is forbidden")
 	reject(spec.Comet.TomlOverrides != nil, "spec.chain.config.overrides is forbidden")
@@ -176,6 +259,29 @@ func (p Policy) validateChain(spec cosmosv1.ChainSpec, violations *[]string) {
 		reject(i > 0 && version.UpgradeHeight <= lastHeight,
 			"spec.chain.versions upgrade heights must be strictly increasing")
 		lastHeight = version.UpgradeHeight
+	}
+}
+
+func (p Policy) validatePersistentPeers(raw string, violations *[]string) {
+	if raw == "" {
+		return
+	}
+	allowedHosts := make(map[string]struct{}, len(p.ResourceNames))
+	for name := range p.ResourceNames {
+		allowedHosts[fmt.Sprintf("%s-p2p-0.%s.svc.cluster.local", name, p.Namespace)] = struct{}{}
+	}
+	for _, peer := range strings.Split(raw, ",") {
+		peer = strings.TrimSpace(peer)
+		parts := strings.Split(peer, "@")
+		if len(parts) != 2 || len(parts[0]) != 40 || strings.Trim(parts[0], "0123456789abcdef") != "" {
+			*violations = append(*violations, fmt.Sprintf("spec.chain.config.peers contains invalid internal peer %q", peer))
+			continue
+		}
+		host, port, err := net.SplitHostPort(parts[1])
+		_, allowedHost := allowedHosts[host]
+		if err != nil || !allowedHost || port != "26656" {
+			*violations = append(*violations, fmt.Sprintf("spec.chain.config.peers contains non-tenant peer %q", peer))
+		}
 	}
 }
 
@@ -209,29 +315,27 @@ func (p Policy) validatePVC(spec cosmosv1.PersistentVolumeClaimSpec, violations 
 	reject(spec.VolumeMode != nil && *spec.VolumeMode != corev1.PersistentVolumeFilesystem,
 		"spec.volumeClaimTemplate.volumeMode must be Filesystem")
 	reject(spec.AutoDataSource != nil, "spec.volumeClaimTemplate.autoDataSource is forbidden")
-	if spec.DataSource == nil {
-		reject(true, "spec.volumeClaimTemplate.dataSource must reference the approved source PVC")
-	} else {
-		reject(spec.DataSource.Name != p.SourcePVCName || spec.DataSource.Kind != "PersistentVolumeClaim" ||
-			spec.DataSource.APIGroup == nil || *spec.DataSource.APIGroup != "",
-			"spec.volumeClaimTemplate.dataSource must be a core PersistentVolumeClaim reference to the approved source PVC")
+	switch p.StorageMode {
+	case StorageModeEmpty:
+		reject(spec.DataSource != nil, "spec.volumeClaimTemplate.dataSource is forbidden in empty storage mode")
+	case StorageModePVCClone:
+		if spec.DataSource == nil {
+			reject(true, "spec.volumeClaimTemplate.dataSource must reference the approved source PVC")
+		} else {
+			reject(spec.DataSource.Name != p.SourcePVCName || spec.DataSource.Kind != "PersistentVolumeClaim" ||
+				spec.DataSource.APIGroup == nil || *spec.DataSource.APIGroup != "",
+				"spec.volumeClaimTemplate.dataSource must be a core PersistentVolumeClaim reference to the approved source PVC")
+		}
 	}
 }
 
 func (p Policy) rejectImage(image, field string, violations *[]string) {
-	parts := strings.Split(image, "@sha256:")
-	if len(parts) != 2 || len(parts[1]) != 64 || strings.Trim(parts[1], "0123456789abcdef") != "" {
-		*violations = append(*violations, field+" must be pinned by a lowercase sha256 digest")
+	if err := validateDigestReference(image); err != nil {
+		*violations = append(*violations, field+" "+err.Error())
 		return
 	}
-	// A digest reference may carry a tag ("repo:tag@sha256:..."). The runtime ignores
-	// the tag when a digest is present, so match the allowlist on the bare repository.
-	repo := parts[0]
-	if colon := strings.LastIndex(repo, ":"); colon > strings.LastIndex(repo, "/") {
-		repo = repo[:colon]
-	}
-	if _, ok := p.AllowedImageRepositories[repo]; !ok {
-		*violations = append(*violations, fmt.Sprintf("%s repository %q is not allowed", field, repo))
+	if _, ok := p.AllowedImages[image]; !ok {
+		*violations = append(*violations, fmt.Sprintf("%s image %q is not in the platform allowlist", field, image))
 	}
 }
 

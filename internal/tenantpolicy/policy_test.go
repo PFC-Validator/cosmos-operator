@@ -14,32 +14,42 @@ const digest = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef01234567
 
 func testPolicy() Policy {
 	return Policy{
-		Namespace:                "pledgeway-rehearsal",
-		ResourceName:             "phoenix-upgrade",
-		ServiceAccountName:       "tenant-cosmos-node",
-		StorageClassName:         "csi-cinder-high-speed",
-		SourcePVCName:            "phoenix-source",
-		ChainID:                  "phoenix-1",
-		Binary:                   "terrad",
-		HomeDir:                  ".terra",
-		AllowedImageRepositories: map[string]struct{}{"ghcr.io/pfc-validator/terrad": {}},
-		MaxStorage:               resource.MustParse("250Gi"),
+		Namespace: "pledgeway-network",
+		ResourceNames: map[string]struct{}{
+			"phoenix-validator-0": {}, "phoenix-validator-1": {}, "phoenix-validator-2": {},
+			"phoenix-validator-3": {}, "phoenix-validator-4": {}, "phoenix-validator-5": {},
+			"phoenix-validator-6": {},
+		},
+		Replicas:           1,
+		ServiceAccountName: "tenant-cosmos-node",
+		StorageClassName:   "ssd-thin-retain",
+		StorageMode:        StorageModeEmpty,
+		ChainID:            "phoenix-rehearsal-1",
+		Network:            "pledgeway-phoenix",
+		Binary:             "terrad",
+		HomeDir:            ".terra",
+		GenesisURL:         "http://pledgeway-genesis.pfc-system.svc.cluster.local/genesis.json",
+		AllowedImages: map[string]struct{}{
+			"ghcr.io/pfc-validator/terrad:v2.22.3" + digest: {},
+			"ghcr.io/pfc-validator/terrad:v3.0.0" + digest:  {},
+		},
+		MaxStorage: resource.MustParse("250Gi"),
 	}
 }
 
 func validCR() *cosmosv1.CosmosFullNode {
 	retain := cosmosv1.RetentionPolicyRetain
 	zero := int32(0)
-	apiGroup := ""
+	genesisURL := "http://pledgeway-genesis.pfc-system.svc.cluster.local/genesis.json"
 	return &cosmosv1.CosmosFullNode{
-		ObjectMeta: metav1.ObjectMeta{Name: "phoenix-upgrade", Namespace: "pledgeway-rehearsal"},
+		ObjectMeta: metav1.ObjectMeta{Name: "phoenix-validator-0", Namespace: "pledgeway-network"},
 		Spec: cosmosv1.FullNodeSpec{
 			Replicas:           1,
 			Type:               cosmosv1.FullNode,
 			RetentionPolicy:    &retain,
 			ServiceAccountName: "tenant-cosmos-node",
 			PodTemplate: cosmosv1.PodSpec{
-				Image: "ghcr.io/pfc-validator/terrad" + digest,
+				Image: "ghcr.io/pfc-validator/terrad:v2.22.3" + digest,
 				Resources: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{
 						corev1.ResourceCPU:              resource.MustParse("500m"),
@@ -54,30 +64,26 @@ func validCR() *cosmosv1.CosmosFullNode {
 				},
 			},
 			ChainSpec: cosmosv1.ChainSpec{
-				ChainID: "phoenix-1",
-				Network: "rehearsal",
-				Binary:  "terrad",
-				HomeDir: ".terra",
+				ChainID:    "phoenix-rehearsal-1",
+				Network:    "pledgeway-phoenix",
+				Binary:     "terrad",
+				HomeDir:    ".terra",
+				GenesisURL: &genesisURL,
 				Versions: []cosmosv1.ChainVersion{{
 					UpgradeHeight: 0,
-					Image:         "ghcr.io/pfc-validator/terrad" + digest,
+					Image:         "ghcr.io/pfc-validator/terrad:v2.22.3" + digest,
 				}, {
 					UpgradeHeight: 24080000,
-					Image:         "ghcr.io/pfc-validator/terrad" + digest,
+					Image:         "ghcr.io/pfc-validator/terrad:v3.0.0" + digest,
 				}},
 			},
 			Service: cosmosv1.ServiceSpec{MaxP2PExternalAddresses: &zero},
 			VolumeClaimTemplate: cosmosv1.PersistentVolumeClaimSpec{
-				StorageClassName: "csi-cinder-high-speed",
+				StorageClassName: "ssd-thin-retain",
 				Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
 					corev1.ResourceStorage: resource.MustParse("200Gi"),
 				}},
 				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-				DataSource: &corev1.TypedLocalObjectReference{
-					APIGroup: &apiGroup,
-					Kind:     "PersistentVolumeClaim",
-					Name:     "phoenix-source",
-				},
 			},
 		},
 	}
@@ -89,46 +95,103 @@ func TestPolicyAcceptsRestrictedRehearsal(t *testing.T) {
 
 func TestPolicyAcceptsTaggedDigestReference(t *testing.T) {
 	crd := validCR()
-	crd.Spec.PodTemplate.Image = "ghcr.io/pfc-validator/terrad:v3.1.0" + digest
+	crd.Spec.PodTemplate.Image = "ghcr.io/pfc-validator/terrad:v3.0.0" + digest
 	require.NoError(t, testPolicy().Validate(crd))
 
 	crd.Spec.PodTemplate.Image = "ghcr.io/pfc-validator/terrad-evil:v3.1.0" + digest
-	require.ErrorContains(t, testPolicy().Validate(crd), `repository "ghcr.io/pfc-validator/terrad-evil" is not allowed`)
+	require.ErrorContains(t, testPolicy().Validate(crd), `is not in the platform allowlist`)
+}
+
+func TestPolicyAcceptsApprovedPVCClone(t *testing.T) {
+	policy := testPolicy()
+	policy.StorageMode = StorageModePVCClone
+	policy.SourcePVCName = "phoenix-source"
+	apiGroup := ""
+	crd := validCR()
+	crd.Spec.VolumeClaimTemplate.DataSource = &corev1.TypedLocalObjectReference{
+		APIGroup: &apiGroup,
+		Kind:     "PersistentVolumeClaim",
+		Name:     "phoenix-source",
+	}
+	require.NoError(t, policy.Validate(crd))
+
+	crd.Spec.VolumeClaimTemplate.DataSource.Name = "production-data"
+	require.ErrorContains(t, policy.Validate(crd), "must be a core PersistentVolumeClaim reference to the approved source PVC")
+}
+
+func TestPolicyAcceptsOnlyInternalValidatorPeers(t *testing.T) {
+	crd := validCR()
+	crd.Spec.ChainSpec.Comet.PersistentPeers = "0123456789abcdef0123456789abcdef01234567@phoenix-validator-1-p2p-0.pledgeway-network.svc.cluster.local:26656"
+	require.NoError(t, testPolicy().Validate(crd))
+
+	crd.Spec.ChainSpec.Comet.PersistentPeers = "0123456789abcdef0123456789abcdef01234567@production-validator.example:26656"
+	require.ErrorContains(t, testPolicy().Validate(crd), "contains non-tenant peer")
 }
 
 func TestFromEnvFailsClosed(t *testing.T) {
 	values := map[string]string{
-		"OPERATOR_NAMESPACE":                "pledgeway-rehearsal",
-		"TENANT_RESOURCE_NAME":              "phoenix-upgrade",
-		"TENANT_SERVICE_ACCOUNT":            "tenant-cosmos-node",
-		"TENANT_STORAGE_CLASS":              "csi-cinder-high-speed",
-		"TENANT_SOURCE_PVC":                 "phoenix-source",
-		"TENANT_CHAIN_ID":                   "phoenix-1",
-		"TENANT_BINARY":                     "terrad",
-		"TENANT_HOME_DIR":                   ".terra",
-		"TENANT_ALLOWED_IMAGE_REPOSITORIES": "ghcr.io/pfc-validator/terrad",
-		"TENANT_MAX_STORAGE":                "250Gi",
+		"OPERATOR_NAMESPACE":     "pledgeway-network",
+		"TENANT_RESOURCE_NAMES":  "phoenix-validator-0,phoenix-validator-1,phoenix-validator-2,phoenix-validator-3,phoenix-validator-4,phoenix-validator-5,phoenix-validator-6",
+		"TENANT_REPLICAS":        "1",
+		"TENANT_SERVICE_ACCOUNT": "tenant-cosmos-node",
+		"TENANT_STORAGE_CLASS":   "ssd-thin-retain",
+		"TENANT_STORAGE_MODE":    "empty",
+		"TENANT_SOURCE_PVC":      "",
+		"TENANT_CHAIN_ID":        "phoenix-rehearsal-1",
+		"TENANT_NETWORK":         "pledgeway-phoenix",
+		"TENANT_BINARY":          "terrad",
+		"TENANT_HOME_DIR":        ".terra",
+		"TENANT_GENESIS_URL":     "http://pledgeway-genesis.pfc-system.svc.cluster.local/genesis.json",
+		"TENANT_ALLOWED_IMAGES":  "ghcr.io/pfc-validator/terrad:v2.22.3" + digest,
+		"TENANT_MAX_STORAGE":     "250Gi",
 	}
 	for key, value := range values {
 		t.Setenv(key, value)
 	}
 	policy, err := FromEnv()
 	require.NoError(t, err)
-	require.Equal(t, "phoenix-1", policy.ChainID)
+	require.Equal(t, "phoenix-rehearsal-1", policy.ChainID)
+	require.Equal(t, int32(1), policy.Replicas)
+	require.Contains(t, policy.ResourceNames, "phoenix-validator-6")
 
-	t.Setenv("TENANT_SOURCE_PVC", "")
+	t.Setenv("TENANT_REPLICAS", "0")
 	_, err = FromEnv()
-	require.EqualError(t, err, "TENANT_SOURCE_PVC is required in tenant mode")
+	require.EqualError(t, err, "TENANT_REPLICAS must be a positive integer")
+}
+
+func TestFromEnvRequiresSourceOnlyForPVCClone(t *testing.T) {
+	for key, value := range map[string]string{
+		"OPERATOR_NAMESPACE": "pledgeway-network", "TENANT_RESOURCE_NAMES": "phoenix-validator-0,phoenix-validator-1",
+		"TENANT_REPLICAS": "1", "TENANT_SERVICE_ACCOUNT": "tenant-cosmos-node",
+		"TENANT_STORAGE_CLASS": "ssd-thin-retain", "TENANT_STORAGE_MODE": "pvc-clone",
+		"TENANT_CHAIN_ID": "phoenix-rehearsal-1", "TENANT_NETWORK": "pledgeway-phoenix",
+		"TENANT_BINARY": "terrad", "TENANT_HOME_DIR": ".terra",
+		"TENANT_GENESIS_URL":    "http://pledgeway-genesis.pfc-system.svc.cluster.local/genesis.json",
+		"TENANT_ALLOWED_IMAGES": "ghcr.io/pfc-validator/terrad:v2.22.3" + digest,
+		"TENANT_MAX_STORAGE":    "250Gi",
+	} {
+		t.Setenv(key, value)
+	}
+	_, err := FromEnv()
+	require.EqualError(t, err, `TENANT_SOURCE_PVC is required when TENANT_STORAGE_MODE is "pvc-clone"`)
 }
 
 func TestPolicyRejectsEscapeHatches(t *testing.T) {
 	tests := map[string]func(*cosmosv1.CosmosFullNode){
-		"wrong namespace":        func(crd *cosmosv1.CosmosFullNode) { crd.Namespace = "production" },
-		"multiple replicas":      func(crd *cosmosv1.CosmosFullNode) { crd.Spec.Replicas = 2 },
+		"wrong namespace":     func(crd *cosmosv1.CosmosFullNode) { crd.Namespace = "production" },
+		"wrong resource name": func(crd *cosmosv1.CosmosFullNode) { crd.Name = "phoenix-validator-7" },
+		"wrong replica count": func(crd *cosmosv1.CosmosFullNode) { crd.Spec.Replicas = 2 },
+		"wrong network":       func(crd *cosmosv1.CosmosFullNode) { crd.Spec.ChainSpec.Network = "production" },
+		"metadata labels":     func(crd *cosmosv1.CosmosFullNode) { crd.Labels = map[string]string{"app.kubernetes.io/name": "spoof"} },
+		"metadata annotations": func(crd *cosmosv1.CosmosFullNode) {
+			crd.Annotations = map[string]string{"cosmos.bryanlabs.net/external-address-host": "evil"}
+		},
 		"sentry":                 func(crd *cosmosv1.CosmosFullNode) { crd.Spec.Type = cosmosv1.Sentry },
 		"tenant service account": func(crd *cosmosv1.CosmosFullNode) { crd.Spec.ServiceAccountName = "admin" },
 		"mutable tag":            func(crd *cosmosv1.CosmosFullNode) { crd.Spec.PodTemplate.Image = "ghcr.io/pfc-validator/terrad:latest" },
-		"unapproved repository":  func(crd *cosmosv1.CosmosFullNode) { crd.Spec.PodTemplate.Image = "evil.invalid/terrad" + digest },
+		"unapproved image": func(crd *cosmosv1.CosmosFullNode) {
+			crd.Spec.PodTemplate.Image = "ghcr.io/pfc-validator/terrad:v9.9.9" + digest
+		},
 		"host volume": func(crd *cosmosv1.CosmosFullNode) {
 			crd.Spec.PodTemplate.Volumes = []corev1.Volume{{Name: "host", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}}}
 		},
@@ -145,7 +208,7 @@ func TestPolicyRejectsEscapeHatches(t *testing.T) {
 			script := "cat /var/run/secrets/x"
 			crd.Spec.ChainSpec.GenesisScript = &script
 		},
-		"external genesis": func(crd *cosmosv1.CosmosFullNode) {
+		"unapproved genesis": func(crd *cosmosv1.CosmosFullNode) {
 			value := "https://example.invalid/genesis.json"
 			crd.Spec.ChainSpec.GenesisURL = &value
 		},
@@ -162,7 +225,10 @@ func TestPolicyRejectsEscapeHatches(t *testing.T) {
 		"too much storage": func(crd *cosmosv1.CosmosFullNode) {
 			crd.Spec.VolumeClaimTemplate.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("251Gi")
 		},
-		"wrong source PVC": func(crd *cosmosv1.CosmosFullNode) { crd.Spec.VolumeClaimTemplate.DataSource.Name = "production-data" },
+		"data source in empty mode": func(crd *cosmosv1.CosmosFullNode) {
+			apiGroup := ""
+			crd.Spec.VolumeClaimTemplate.DataSource = &corev1.TypedLocalObjectReference{APIGroup: &apiGroup, Kind: "PersistentVolumeClaim", Name: "production-data"}
+		},
 		"automatic snapshot lookup": func(crd *cosmosv1.CosmosFullNode) {
 			crd.Spec.VolumeClaimTemplate.AutoDataSource = &cosmosv1.AutoDataSource{}
 		},
