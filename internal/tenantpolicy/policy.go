@@ -25,6 +25,7 @@ type Policy struct {
 	Namespace                  string
 	ResourceNamePrefix         string
 	Replicas                   int32
+	AllowPause                 bool
 	ServiceAccountName         string
 	StorageClassName           string
 	StorageMode                string
@@ -47,6 +48,7 @@ func FromEnv() (Policy, error) {
 		"OPERATOR_NAMESPACE":                  os.Getenv("OPERATOR_NAMESPACE"),
 		"TENANT_RESOURCE_NAME_PREFIX":         os.Getenv("TENANT_RESOURCE_NAME_PREFIX"),
 		"TENANT_REPLICAS":                     os.Getenv("TENANT_REPLICAS"),
+		"TENANT_ALLOW_PAUSE":                  os.Getenv("TENANT_ALLOW_PAUSE"),
 		"TENANT_SERVICE_ACCOUNT":              os.Getenv("TENANT_SERVICE_ACCOUNT"),
 		"TENANT_STORAGE_CLASS":                os.Getenv("TENANT_STORAGE_CLASS"),
 		"TENANT_STORAGE_MODE":                 os.Getenv("TENANT_STORAGE_MODE"),
@@ -72,6 +74,14 @@ func FromEnv() (Policy, error) {
 	replicas, err := strconv.ParseInt(values["TENANT_REPLICAS"], 10, 32)
 	if err != nil || replicas <= 0 {
 		return Policy{}, fmt.Errorf("TENANT_REPLICAS must be a positive integer")
+	}
+	allowPause := false
+	switch values["TENANT_ALLOW_PAUSE"] {
+	case "", "false":
+	case "true":
+		allowPause = true
+	default:
+		return Policy{}, fmt.Errorf("TENANT_ALLOW_PAUSE must be true or false")
 	}
 
 	storageMode := values["TENANT_STORAGE_MODE"]
@@ -106,6 +116,7 @@ func FromEnv() (Policy, error) {
 		Namespace:                  values["OPERATOR_NAMESPACE"],
 		ResourceNamePrefix:         resourceNamePrefix,
 		Replicas:                   int32(replicas),
+		AllowPause:                 allowPause,
 		ServiceAccountName:         values["TENANT_SERVICE_ACCOUNT"],
 		StorageClassName:           values["TENANT_STORAGE_CLASS"],
 		StorageMode:                storageMode,
@@ -293,7 +304,8 @@ func (p Policy) Validate(crd *cosmosv1.CosmosFullNode) error {
 		fmt.Sprintf("metadata.name must start with the platform prefix %q", p.ResourceNamePrefix))
 	p.validateObjectLabels(crd.Labels, &violations)
 	reject(len(crd.Annotations) != 0, "metadata.annotations is forbidden")
-	reject(crd.Spec.Replicas != p.Replicas, fmt.Sprintf("spec.replicas must be %d", p.Replicas))
+	replicasAllowed := crd.Spec.Replicas == p.Replicas || (p.AllowPause && crd.Spec.Replicas == 0)
+	reject(!replicasAllowed, fmt.Sprintf("spec.replicas must be %d%s", p.Replicas, pauseSuffix(p.AllowPause)))
 	reject(crd.Spec.Ordinals.Start != 0, "spec.ordinals.start must be 0")
 	reject(crd.Spec.Type != cosmosv1.FullNode, "spec.type must be FullNode")
 	reject(crd.Spec.RetentionPolicy == nil || *crd.Spec.RetentionPolicy != cosmosv1.RetentionPolicyRetain,
@@ -315,6 +327,13 @@ func (p Policy) Validate(crd *cosmosv1.CosmosFullNode) error {
 	}
 	sort.Strings(violations)
 	return fmt.Errorf("tenant policy violations: %s", strings.Join(violations, "; "))
+}
+
+func pauseSuffix(allowPause bool) string {
+	if allowPause {
+		return " or 0 to pause"
+	}
+	return ""
 }
 
 func (p Policy) validateObjectLabels(labels map[string]string, violations *[]string) {

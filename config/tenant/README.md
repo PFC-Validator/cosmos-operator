@@ -17,6 +17,7 @@ version-check containers that hold the projected API token run that exact digest
 |---|---|
 | `TENANT_RESOURCE_NAME_PREFIX` | DNS-safe prefix accepted for tenant CR names; pair with a custom-resource count quota |
 | `TENANT_REPLICAS` | Exact replica count accepted from the tenant CR |
+| `TENANT_ALLOW_PAUSE` | Optional `true` permits `replicas: 0`; omitted or `false` keeps the exact replica count mandatory |
 | `TENANT_SERVICE_ACCOUNT` | Pre-provisioned identity for node pods |
 | `TENANT_STORAGE_CLASS` | StorageClass permitted for the working PVC |
 | `TENANT_STORAGE_MODE` | `empty` for a fresh network, or `pvc-clone` for a CSI-backed clone |
@@ -33,6 +34,14 @@ one independent node, PVC, P2P Service and RPC Service without running competing
 the number of accepted CRs with `count/tenantcosmosfullnodes.cosmos.strange.love` in the namespace
 ResourceQuota. A node may be a validator, but the operator does not assign or infer validator
 identity. Nodes run by external operators are not represented by CRs in this namespace.
+
+When `TENANT_ALLOW_PAUSE=true`, a tenant may set a CR to `replicas: 0` as a reversible operational
+pause. The remaining policy is still validated, including the mandatory `Retain` volume policy.
+Reconciliation removes node Pods and their derived runtime objects while preserving the CR, its
+working PVCs and externally managed identity Secrets. Returning to the platform replica count
+reuses those claims and identities. The platform should verify chain/signing state before pausing or
+resuming a validator; this switch prevents a second process from being created but does not itself
+prove that an external signer is quiescent.
 
 Before a tenant node can reconcile, an external secret controller must materialize one Secret per
 instance named `<cr-name>-0-identity` (or the corresponding ordinal). It must contain
