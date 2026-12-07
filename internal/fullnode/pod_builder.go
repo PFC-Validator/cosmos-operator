@@ -294,16 +294,14 @@ func (b PodBuilder) WithOrdinal(ordinal int32) PodBuilder {
 			},
 		},
 		{
-			// The node key is the pod's p2p identity, so it comes from a Secret rather than the
-			// config ConfigMap.
+			// Identity comes from an operator-managed node-key Secret in normal mode and a
+			// deterministic, externally managed identity Secret in tenant mode.
 			Name: volNodeKey,
 			VolumeSource: corev1.VolumeSource{
 				Secret: &corev1.SecretVolumeSource{
-					SecretName:  NodeKeySecretName(b.crd, ordinal),
+					SecretName:  identitySecretName(b.crd, ordinal),
 					DefaultMode: ptr(int32(0440)),
-					Items: []corev1.KeyToPath{
-						{Key: nodeKeyFile, Path: nodeKeyFile},
-					},
+					Items:       identitySecretItems(),
 				},
 			},
 		},
@@ -391,6 +389,14 @@ func tenantAPIVolumeMount() corev1.VolumeMount {
 		MountPath: "/var/run/secrets/kubernetes.io/serviceaccount",
 		ReadOnly:  true,
 	}
+}
+
+func identitySecretItems() []corev1.KeyToPath {
+	items := []corev1.KeyToPath{{Key: nodeKeyFile, Path: nodeKeyFile}}
+	if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
+		items = append(items, corev1.KeyToPath{Key: privValidatorKeyFile, Path: privValidatorKeyFile})
+	}
+	return items
 }
 
 const (
@@ -611,6 +617,13 @@ echo "Replacing node key with the operator-managed key..."
 rm -rf "$CONFIG_DIR/node_key.json"
 cp "$NODE_KEY_DIR/node_key.json" "$CONFIG_DIR/node_key.json"
 chmod 600 "$CONFIG_DIR/node_key.json"
+
+if [ -f "$NODE_KEY_DIR/priv_validator_key.json" ]; then
+	echo "Replacing validator key with the externally managed key..."
+	rm -rf "$CONFIG_DIR/priv_validator_key.json"
+	cp "$NODE_KEY_DIR/priv_validator_key.json" "$CONFIG_DIR/priv_validator_key.json"
+	chmod 600 "$CONFIG_DIR/priv_validator_key.json"
+fi
 
 echo "Merging config..."
 set -x

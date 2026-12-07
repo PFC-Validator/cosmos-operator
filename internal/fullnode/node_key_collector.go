@@ -1,6 +1,7 @@
 package fullnode
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -23,6 +24,15 @@ type NodeKey struct {
 type NodeKeyPrivKey struct {
 	Type  string             `json:"type"`
 	Value ed25519.PrivateKey `json:"value"`
+}
+
+type validatorKey struct {
+	Address string `json:"address"`
+	PubKey  struct {
+		Type  string            `json:"type"`
+		Value ed25519.PublicKey `json:"value"`
+	} `json:"pub_key"`
+	PrivKey NodeKeyPrivKey `json:"priv_key"`
 }
 
 func (nk NodeKey) ID() string {
@@ -55,12 +65,23 @@ type NodeKeys map[client.ObjectKey]NodeKeyRepresenter
 
 // NodeKeyCollector finds and collects node key information.
 type NodeKeyCollector struct {
-	client Client
+	client         Client
+	identityReader Getter
 }
 
 func NewNodeKeyCollector(client Client) *NodeKeyCollector {
 	return &NodeKeyCollector{
-		client: client,
+		client:         client,
+		identityReader: client,
+	}
+}
+
+// SetExternalIdentityReader selects the uncached reader used for externally managed tenant
+// identity Secrets. An API reader lets the tenant manager use exact-name get permission without
+// broad list/watch permission over every Secret in the namespace.
+func (c *NodeKeyCollector) SetExternalIdentityReader(reader Getter) {
+	if reader != nil {
+		c.identityReader = reader
 	}
 }
 
@@ -75,6 +96,10 @@ func NewNodeKeyCollector(client Client) *NodeKeyCollector {
 //     the ConfigMap.
 //  3. A freshly generated key, only when the instance has no key anywhere.
 func (c NodeKeyCollector) Collect(ctx context.Context, crd *cosmosv1.CosmosFullNode) (NodeKeys, kube.ReconcileError) {
+	if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
+		return c.collectExternalIdentities(ctx, crd)
+	}
+
 	logger := log.FromContext(ctx)
 	nodeKeys := make(NodeKeys)
 
@@ -155,4 +180,77 @@ func (c NodeKeyCollector) Collect(ctx context.Context, crd *cosmosv1.CosmosFullN
 		}
 	}
 	return nodeKeys, nil
+}
+
+// collectExternalIdentities loads tenant validator identity from deterministic, externally
+// managed Secrets. It never generates, adopts or mutates key material. Missing Secrets are
+// transient because an ExternalSecret controller may still be materializing them; malformed
+// identity is terminal and requires the tenant to correct its secret source.
+func (c NodeKeyCollector) collectExternalIdentities(ctx context.Context, crd *cosmosv1.CosmosFullNode) (NodeKeys, kube.ReconcileError) {
+	nodeKeys := make(NodeKeys)
+	for i := crd.Spec.Ordinals.Start; i < crd.Spec.Ordinals.Start+crd.Spec.Replicas; i++ {
+		name := ExternalIdentitySecretName(crd, i)
+		var secret corev1.Secret
+		if err := c.identityReader.Get(ctx, client.ObjectKey{Name: name, Namespace: crd.Namespace}, &secret); err != nil {
+			return nil, kube.TransientError(fmt.Errorf("get required tenant identity secret %s: %w", name, err))
+		}
+
+		nodeKeyContent := secret.Data[nodeKeyFile]
+		validatorKeyContent := secret.Data[privValidatorKeyFile]
+		if len(nodeKeyContent) == 0 || len(validatorKeyContent) == 0 {
+			return nil, kube.UnrecoverableError(fmt.Errorf(
+				"tenant identity secret %s must contain %s and %s", name, nodeKeyFile, privValidatorKeyFile))
+		}
+
+		nodeKey, err := parseNodeKey(nodeKeyContent)
+		if err != nil {
+			return nil, kube.UnrecoverableError(fmt.Errorf("invalid %s in tenant identity secret %s: %w", nodeKeyFile, name, err))
+		}
+		if err := validateValidatorKey(validatorKeyContent); err != nil {
+			return nil, kube.UnrecoverableError(fmt.Errorf("invalid %s in tenant identity secret %s: %w", privValidatorKeyFile, name, err))
+		}
+
+		nodeKeys[client.ObjectKey{Name: instanceName(crd, i), Namespace: crd.Namespace}] = NodeKeyRepresenter{
+			NodeKey:          nodeKey,
+			MarshaledNodeKey: nodeKeyContent,
+		}
+	}
+	return nodeKeys, nil
+}
+
+func parseNodeKey(content []byte) (NodeKey, error) {
+	var nodeKey NodeKey
+	if err := json.Unmarshal(content, &nodeKey); err != nil {
+		return NodeKey{}, err
+	}
+	if nodeKey.PrivKey.Type != "tendermint/PrivKeyEd25519" || len(nodeKey.PrivKey.Value) != ed25519.PrivateKeySize {
+		return NodeKey{}, fmt.Errorf("expected an Ed25519 private key")
+	}
+	return nodeKey, nil
+}
+
+func validateValidatorKey(content []byte) error {
+	var key validatorKey
+	if err := json.Unmarshal(content, &key); err != nil {
+		return err
+	}
+	if key.PubKey.Type != "tendermint/PubKeyEd25519" || len(key.PubKey.Value) != ed25519.PublicKeySize {
+		return fmt.Errorf("expected an Ed25519 public key")
+	}
+	if key.PrivKey.Type != "tendermint/PrivKeyEd25519" || len(key.PrivKey.Value) != ed25519.PrivateKeySize {
+		return fmt.Errorf("expected an Ed25519 private key")
+	}
+	derivedPublic := key.PrivKey.Value.Public().(ed25519.PublicKey)
+	if !bytes.Equal(derivedPublic, key.PubKey.Value) {
+		return fmt.Errorf("public and private keys do not match")
+	}
+	addressBytes, err := hex.DecodeString(key.Address)
+	if err != nil || len(addressBytes) != 20 {
+		return fmt.Errorf("address must be a 20-byte hexadecimal value")
+	}
+	hash := sha256.Sum256(key.PubKey.Value)
+	if !bytes.Equal(addressBytes, hash[:20]) {
+		return fmt.Errorf("address does not match public key")
+	}
+	return nil
 }

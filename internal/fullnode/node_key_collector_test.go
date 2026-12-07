@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -74,6 +75,74 @@ func TestNodeKeyCollector_Collect(t *testing.T) {
 		require.Equal(t, nodeKey1, string(nodeKeys[client.ObjectKey{Name: "dydx-0", Namespace: namespace}].MarshaledNodeKey))
 		require.Equal(t, nodeKey2, string(nodeKeys[client.ObjectKey{Name: "dydx-1", Namespace: namespace}].MarshaledNodeKey))
 	})
+}
+
+func TestNodeKeyCollector_TenantExternalIdentity(t *testing.T) {
+	t.Setenv("OPERATOR_KIND", cosmosv1.TenantCosmosFullNodeKind)
+
+	const namespace = "pledgeway-network"
+	crd := cosmosv1.CosmosFullNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "val-a", Namespace: namespace},
+		Spec:       cosmosv1.FullNodeSpec{Replicas: 1},
+	}
+
+	nodePrivate := ed25519.NewKeyFromSeed(bytesOf(1, ed25519.SeedSize))
+	validatorPrivate := ed25519.NewKeyFromSeed(bytesOf(2, ed25519.SeedSize))
+	validatorPublic := validatorPrivate.Public().(ed25519.PublicKey)
+	validatorHash := sha256.Sum256(validatorPublic)
+
+	nodeJSON, err := json.Marshal(NodeKey{PrivKey: NodeKeyPrivKey{
+		Type: "tendermint/PrivKeyEd25519", Value: nodePrivate,
+	}})
+	require.NoError(t, err)
+	validatorJSON, err := json.Marshal(map[string]any{
+		"address":  hex.EncodeToString(validatorHash[:20]),
+		"pub_key":  map[string]any{"type": "tendermint/PubKeyEd25519", "value": validatorPublic},
+		"priv_key": map[string]any{"type": "tendermint/PrivKeyEd25519", "value": validatorPrivate},
+	})
+	require.NoError(t, err)
+
+	t.Run("loads both keys from deterministic external secret", func(t *testing.T) {
+		mClient := mockClient[*corev1.Secret]{Object: corev1.Secret{Data: map[string][]byte{
+			nodeKeyFile: nodeJSON, privValidatorKeyFile: validatorJSON,
+		}}}
+		keys, collectErr := NewNodeKeyCollector(&mClient).Collect(context.Background(), &crd)
+		require.NoError(t, collectErr)
+		require.Equal(t, client.ObjectKey{Name: "val-a-0-identity", Namespace: namespace}, mClient.GetObjectKey)
+		require.Equal(t, nodeJSON, keys[client.ObjectKey{Name: "val-a-0", Namespace: namespace}].MarshaledNodeKey)
+	})
+
+	t.Run("fails closed when validator key is missing", func(t *testing.T) {
+		mClient := mockClient[*corev1.Secret]{Object: corev1.Secret{Data: map[string][]byte{nodeKeyFile: nodeJSON}}}
+		_, collectErr := NewNodeKeyCollector(&mClient).Collect(context.Background(), &crd)
+		require.Error(t, collectErr)
+		require.Contains(t, collectErr.Error(), privValidatorKeyFile)
+	})
+
+	t.Run("rejects a validator public key mismatch", func(t *testing.T) {
+		var bad map[string]any
+		require.NoError(t, json.Unmarshal(validatorJSON, &bad))
+		bad["pub_key"] = map[string]any{
+			"type":  "tendermint/PubKeyEd25519",
+			"value": ed25519.NewKeyFromSeed(bytesOf(3, ed25519.SeedSize)).Public().(ed25519.PublicKey),
+		}
+		badJSON, marshalErr := json.Marshal(bad)
+		require.NoError(t, marshalErr)
+		mClient := mockClient[*corev1.Secret]{Object: corev1.Secret{Data: map[string][]byte{
+			nodeKeyFile: nodeJSON, privValidatorKeyFile: badJSON,
+		}}}
+		_, collectErr := NewNodeKeyCollector(&mClient).Collect(context.Background(), &crd)
+		require.Error(t, collectErr)
+		require.Contains(t, collectErr.Error(), "public and private keys do not match")
+	})
+}
+
+func bytesOf(value byte, size int) []byte {
+	result := make([]byte, size)
+	for i := range result {
+		result[i] = value
+	}
+	return result
 }
 
 type nodeKeyMockConfigClient = mockClient[*corev1.ConfigMap]

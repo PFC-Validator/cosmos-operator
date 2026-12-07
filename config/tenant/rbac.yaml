@@ -12,8 +12,14 @@ metadata:
   name: cosmos-operator-tenant
 rules:
 - apiGroups: [""]
-  resources: ["configmaps", "persistentvolumeclaims", "pods", "secrets", "services"]
+  resources: ["configmaps", "persistentvolumeclaims", "pods", "services"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  # The platform overlay MUST replace this fail-closed marker with every
+  # <cr-name>-<ordinal>-identity Secret the manager may read.
+  resourceNames: ["replace-with-exact-identity-secret-names"]
+  verbs: ["get"]
 - apiGroups: [""]
   resources: ["events"]
   verbs: ["create", "update", "patch"]

@@ -94,6 +94,12 @@ func WithManagedWorkloadRBAC(enabled bool) FullNodeOption {
 	return func(r *CosmosFullNodeReconciler) { r.manageWorkloadRBAC = enabled }
 }
 
+// WithExternalIdentityReader uses an uncached reader for platform-managed tenant identity
+// Secrets. This supports exact-name get-only RBAC instead of granting list/watch over all Secrets.
+func WithExternalIdentityReader(reader client.Reader) FullNodeOption {
+	return func(r *CosmosFullNodeReconciler) { r.nodeKeyCollector.SetExternalIdentityReader(reader) }
+}
+
 // NewFullNode returns a valid CosmosFullNode controller.
 func NewFullNode(
 	client client.Client,
@@ -179,6 +185,18 @@ func (r *CosmosFullNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}
 
+	// Tenant identity is a prerequisite, not a child resource. Resolve and validate it before
+	// creating any Service, ConfigMap, Pod or PVC so a missing or malformed external Secret fails
+	// closed without partially activating the node.
+	var nodeKeys fullnode.NodeKeys
+	if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
+		var identityErr kube.ReconcileError
+		nodeKeys, identityErr = r.nodeKeyCollector.Collect(ctx, crd)
+		if identityErr != nil {
+			return r.resultWithErr(crd, identityErr)
+		}
+	}
+
 	syncInfo = fullnode.SyncInfoStatus(ctx, crd, r.cacheController)
 
 	errs := &kube.ReconcileErrors{}
@@ -193,9 +211,11 @@ func (r *CosmosFullNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// Node keys are required for peers but created in config maps. Since config maps require peers, we need to resolve node keys first and pass them to both.
-	nodeKeys, err := r.nodeKeyCollector.Collect(ctx, crd)
-	if err != nil {
-		errs.Append(err)
+	if cosmosv1.ManagedFullNodeKind() != cosmosv1.TenantCosmosFullNodeKind {
+		nodeKeys, err = r.nodeKeyCollector.Collect(ctx, crd)
+		if err != nil {
+			errs.Append(err)
+		}
 	}
 
 	// Find peer information that's used downstream.
@@ -205,9 +225,12 @@ func (r *CosmosFullNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		errs.Append(perr)
 	}
 
-	// Persist node keys to Secrets before anything mounts them.
-	if err = r.nodeKeySecretControl.Reconcile(ctx, reporter, crd, nodeKeys); err != nil {
-		errs.Append(err)
+	// Persist generated node keys in normal mode. Tenant identities are supplied by deterministic
+	// external Secrets and the operator must never adopt or mutate them.
+	if cosmosv1.ManagedFullNodeKind() != cosmosv1.TenantCosmosFullNodeKind {
+		if err = r.nodeKeySecretControl.Reconcile(ctx, reporter, crd, nodeKeys); err != nil {
+			errs.Append(err)
+		}
 	}
 
 	// Reconcile ConfigMaps.
@@ -356,15 +379,19 @@ func (r *CosmosFullNodeReconciler) SetupWithManager(ctx context.Context, mgr ctr
 		return fmt.Errorf("service index field %s: %w", controllerOwnerField, err)
 	}
 
-	// Index Secrets, which hold node keys.
-	err = mgr.GetFieldIndexer().IndexField(
-		ctx,
-		&corev1.Secret{},
-		controllerOwnerField,
-		kube.IndexOwner[*corev1.Secret](managedKind),
-	)
-	if err != nil {
-		return fmt.Errorf("secret index field %s: %w", controllerOwnerField, err)
+	// Normal mode owns node-key Secrets and needs to list/index them. Tenant mode reads exact-name
+	// external identity Secrets through the uncached API reader and deliberately avoids a Secret
+	// informer, so its Role needs neither list nor watch across the namespace.
+	if managedKind != cosmosv1.TenantCosmosFullNodeKind {
+		err = mgr.GetFieldIndexer().IndexField(
+			ctx,
+			&corev1.Secret{},
+			controllerOwnerField,
+			kube.IndexOwner[*corev1.Secret](managedKind),
+		)
+		if err != nil {
+			return fmt.Errorf("secret index field %s: %w", controllerOwnerField, err)
+		}
 	}
 
 	cbuilder := ctrl.NewControllerManagedBy(mgr).
