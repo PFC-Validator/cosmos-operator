@@ -703,7 +703,8 @@ fi
 			ImagePullPolicy: tpl.ImagePullPolicy,
 			WorkingDir:      workDir,
 		}
-		if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
+		if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind &&
+			strings.EqualFold(strings.TrimSpace(os.Getenv("TENANT_SNAPSHOT_RESTORE_USE_NODE_CPU")), "true") {
 			// Hashing and unpacking run before the chain starts and can use its CPU budget.
 			restore.Resources = corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{corev1.ResourceCPU: tpl.Resources.Requests[corev1.ResourceCPU].DeepCopy()},
