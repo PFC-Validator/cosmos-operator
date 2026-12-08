@@ -31,6 +31,9 @@ func testPolicy() Policy {
 		GenesisURLPrefixes: []string{
 			"http://pledgeway-genesis.pledgeway-network.svc.cluster.local/genesis/",
 		},
+		SnapshotURLPrefixes: []string{
+			"http://pledgeway-checkpoints.pledgeway-checkpoints.svc.cluster.local/snapshots/",
+		},
 		AllowedImageRepositories: map[string]struct{}{
 			"ghcr.io/pfc-developer/heighliner/terra": {},
 		},
@@ -191,6 +194,7 @@ func TestFromEnvFailsClosed(t *testing.T) {
 		"TENANT_FLUX_KUSTOMIZATION_NAME":      "pledgeway-network-nodes",
 		"TENANT_FLUX_KUSTOMIZATION_NAMESPACE": "flux-system",
 		"TENANT_GENESIS_URL_PREFIXES":         "http://pledgeway-genesis.pledgeway-network.svc.cluster.local/genesis/",
+		"TENANT_SNAPSHOT_URL_PREFIXES":        "http://pledgeway-checkpoints.pledgeway-checkpoints.svc.cluster.local/snapshots/",
 		"TENANT_ALLOWED_IMAGE_REPOSITORIES":   "ghcr.io/pfc-developer/heighliner/terra",
 		"TENANT_MAX_STORAGE":                  "250Gi",
 	}
@@ -204,6 +208,7 @@ func TestFromEnvFailsClosed(t *testing.T) {
 	require.True(t, policy.AllowPause)
 	require.Contains(t, policy.PausedStorageClasses, "ssd-legacy-retain")
 	require.Contains(t, policy.AllowedImageRepositories, "ghcr.io/pfc-developer/heighliner/terra")
+	require.Equal(t, []string{"http://pledgeway-checkpoints.pledgeway-checkpoints.svc.cluster.local/snapshots/"}, policy.SnapshotURLPrefixes)
 
 	t.Setenv("TENANT_REPLICAS", "0")
 	_, err = FromEnv()
@@ -264,6 +269,28 @@ func TestGenesisURLPrefixRejectsAuthorityAndPathBypasses(t *testing.T) {
 			require.ErrorContains(t, testPolicy().Validate(crd), "platform-approved URL prefix")
 		})
 	}
+}
+
+func TestPolicyAcceptsOnlyVerifiedApprovedSnapshots(t *testing.T) {
+	crd := validCR()
+	url := "http://pledgeway-checkpoints.pledgeway-checkpoints.svc.cluster.local/snapshots/pledgeway-rehearsal-1/height-24074916.tar.gz"
+	sha := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	crd.Spec.ChainSpec.SnapshotURL = &url
+	crd.Spec.ChainSpec.SnapshotSHA256 = &sha
+	require.NoError(t, testPolicy().Validate(crd))
+
+	badURL := "http://pledgeway-checkpoints.pledgeway-checkpoints.svc.cluster.local/other/archive.tar.gz"
+	crd.Spec.ChainSpec.SnapshotURL = &badURL
+	require.ErrorContains(t, testPolicy().Validate(crd), "platform-approved URL prefix")
+
+	crd.Spec.ChainSpec.SnapshotURL = &url
+	badSHA := "not-a-digest"
+	crd.Spec.ChainSpec.SnapshotSHA256 = &badSHA
+	require.ErrorContains(t, testPolicy().Validate(crd), "lowercase SHA-256")
+
+	crd.Spec.ChainSpec.SnapshotURL = nil
+	crd.Spec.ChainSpec.SnapshotSHA256 = &sha
+	require.ErrorContains(t, testPolicy().Validate(crd), "requires snapshotURL")
 }
 
 func TestPolicyRejectsEscapeHatches(t *testing.T) {

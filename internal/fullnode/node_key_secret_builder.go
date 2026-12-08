@@ -28,7 +28,8 @@ func NodeKeySecretName(crd *cosmosv1.CosmosFullNode, ordinal int32) string {
 }
 
 // ExternalIdentitySecretName returns the deterministic Secret name tenant mode requires for one
-// instance. The Secret must contain node_key.json and priv_validator_key.json.
+// instance. The Secret must contain node_key.json and priv_validator_key.json. It may also
+// contain priv_validator_state.json to seed an explicit signing high-water mark.
 func ExternalIdentitySecretName(crd *cosmosv1.CosmosFullNode, ordinal int32) string {
 	return kube.ToName(instanceName(crd, ordinal) + externalIdentitySecretSuffix)
 }

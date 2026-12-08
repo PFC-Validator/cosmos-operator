@@ -105,6 +105,11 @@ func (in *ChainSpec) DeepCopyInto(out *ChainSpec) {
 		*out = new(string)
 		**out = **in
 	}
+	if in.SnapshotSHA256 != nil {
+		in, out := &in.SnapshotSHA256, &out.SnapshotSHA256
+		*out = new(string)
+		**out = **in
+	}
 	if in.SnapshotScript != nil {
 		in, out := &in.SnapshotScript, &out.SnapshotScript
 		*out = new(string)

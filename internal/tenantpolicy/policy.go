@@ -34,6 +34,7 @@ type Policy struct {
 	FluxKustomizationName      string
 	FluxKustomizationNamespace string
 	GenesisURLPrefixes         []string
+	SnapshotURLPrefixes        []string
 	AllowedImageRepositories   map[string]struct{}
 	MaxStorage                 resource.Quantity
 }
@@ -58,6 +59,7 @@ func FromEnv() (Policy, error) {
 		"TENANT_FLUX_KUSTOMIZATION_NAME":      os.Getenv("TENANT_FLUX_KUSTOMIZATION_NAME"),
 		"TENANT_FLUX_KUSTOMIZATION_NAMESPACE": os.Getenv("TENANT_FLUX_KUSTOMIZATION_NAMESPACE"),
 		"TENANT_GENESIS_URL_PREFIXES":         os.Getenv("TENANT_GENESIS_URL_PREFIXES"),
+		"TENANT_SNAPSHOT_URL_PREFIXES":        os.Getenv("TENANT_SNAPSHOT_URL_PREFIXES"),
 		"TENANT_ALLOWED_IMAGE_REPOSITORIES":   os.Getenv("TENANT_ALLOWED_IMAGE_REPOSITORIES"),
 		"TENANT_MAX_STORAGE":                  os.Getenv("TENANT_MAX_STORAGE"),
 	}
@@ -114,6 +116,10 @@ func FromEnv() (Policy, error) {
 	if err != nil {
 		return Policy{}, err
 	}
+	snapshotURLPrefixes, err := parseSnapshotURLPrefixes(values["TENANT_SNAPSHOT_URL_PREFIXES"])
+	if err != nil {
+		return Policy{}, err
+	}
 	resourceNamePrefix := strings.TrimSpace(values["TENANT_RESOURCE_NAME_PREFIX"])
 	if err := validateResourceNamePrefix(resourceNamePrefix); err != nil {
 		return Policy{}, err
@@ -131,6 +137,7 @@ func FromEnv() (Policy, error) {
 		FluxKustomizationName:      values["TENANT_FLUX_KUSTOMIZATION_NAME"],
 		FluxKustomizationNamespace: values["TENANT_FLUX_KUSTOMIZATION_NAMESPACE"],
 		GenesisURLPrefixes:         genesisURLPrefixes,
+		SnapshotURLPrefixes:        snapshotURLPrefixes,
 		AllowedImageRepositories:   imageRepositories,
 		MaxStorage:                 maxStorage,
 	}, nil
@@ -239,6 +246,10 @@ func digestRepository(image string) (string, error) {
 	return repository, nil
 }
 
+func validSHA256(value string) bool {
+	return len(value) == 64 && strings.Trim(value, "0123456789abcdef") == ""
+}
+
 func parseGenesisURLPrefixes(raw string) ([]string, error) {
 	var result []string
 	for _, value := range strings.Split(raw, ",") {
@@ -253,6 +264,21 @@ func parseGenesisURLPrefixes(raw string) ([]string, error) {
 	}
 	if len(result) == 0 {
 		return nil, fmt.Errorf("TENANT_GENESIS_URL_PREFIXES must contain at least one URL prefix")
+	}
+	return result, nil
+}
+
+func parseSnapshotURLPrefixes(raw string) ([]string, error) {
+	var result []string
+	for _, value := range strings.Split(raw, ",") {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, err := parseSafeGenesisURL(value); err != nil {
+			return nil, fmt.Errorf("TENANT_SNAPSHOT_URL_PREFIXES contains invalid prefix %q: %w", value, err)
+		}
+		result = append(result, value)
 	}
 	return result, nil
 }
@@ -406,7 +432,15 @@ func (p Policy) validateChain(spec cosmosv1.ChainSpec, violations *[]string) {
 	reject(spec.GenesisURL == nil || !genesisURLAllowed(valueOrEmpty(spec.GenesisURL), p.GenesisURLPrefixes),
 		"spec.chain.genesisURL must be below a platform-approved URL prefix")
 	reject(spec.GenesisScript != nil, "spec.chain.genesisScript is forbidden")
-	reject(spec.SnapshotURL != nil || spec.SnapshotScript != nil, "spec.chain snapshot downloads and scripts are forbidden")
+	reject(spec.SnapshotScript != nil, "spec.chain.snapshotScript is forbidden")
+	if spec.SnapshotURL != nil {
+		reject(!genesisURLAllowed(valueOrEmpty(spec.SnapshotURL), p.SnapshotURLPrefixes),
+			"spec.chain.snapshotURL must be below a platform-approved URL prefix")
+		reject(spec.SnapshotSHA256 == nil || !validSHA256(valueOrEmpty(spec.SnapshotSHA256)),
+			"spec.chain.snapshotSHA256 must be a lowercase SHA-256 digest when snapshotURL is set")
+	} else {
+		reject(spec.SnapshotSHA256 != nil, "spec.chain.snapshotSHA256 requires snapshotURL")
+	}
 	reject(len(spec.AdditionalInitArgs) != 0, "spec.chain.additionalInitArgs is forbidden")
 	reject(len(spec.AdditionalStartArgs) != 0, "spec.chain.additionalStartArgs is forbidden")
 	reject(spec.PrivvalSleepSeconds != nil, "spec.chain.privvalSleepSeconds is forbidden")

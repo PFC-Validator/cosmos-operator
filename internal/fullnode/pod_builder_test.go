@@ -1,6 +1,9 @@
 package fullnode
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -786,7 +789,10 @@ func TestPodBuilder_TenantExternalIdentity(t *testing.T) {
 	require.Equal(t, []corev1.KeyToPath{
 		{Key: nodeKeyFile, Path: nodeKeyFile},
 		{Key: privValidatorKeyFile, Path: privValidatorKeyFile},
+		{Key: privValidatorStateFile, Path: privValidatorStateFile},
 	}, volume.Secret.Items)
+	require.NotNil(t, volume.Secret.Optional)
+	require.True(t, *volume.Secret.Optional)
 
 	configMerge, ok := lo.Find(pod.Spec.InitContainers, func(container corev1.Container) bool {
 		return container.Name == "config-merge"
@@ -794,6 +800,63 @@ func TestPodBuilder_TenantExternalIdentity(t *testing.T) {
 	require.True(t, ok)
 	require.Contains(t, configMerge.Args[1], `cp "$NODE_KEY_DIR/priv_validator_key.json" "$CONFIG_DIR/priv_validator_key.json"`)
 	require.Contains(t, configMerge.Args[1], `chmod 600 "$CONFIG_DIR/priv_validator_key.json"`)
+
+	stateInit, ok := lo.Find(pod.Spec.InitContainers, func(container corev1.Container) bool {
+		return container.Name == "validator-state-init"
+	})
+	require.True(t, ok)
+	require.Contains(t, stateInit.Args[1], "Refusing conflicting validator state")
+	require.Contains(t, stateInit.Args[1], "Retaining newer on-volume validator signing state")
+}
+
+func TestTenantValidatorStateScript(t *testing.T) {
+	const (
+		older = `{"height":"10","round":0,"step":3,"signature":"AA==","signbytes":"AA=="}`
+		newer = `{"height":"11","round":0,"step":1,"signature":"AQ==","signbytes":"AQ=="}`
+	)
+
+	run := func(t *testing.T, source, target string) ([]byte, error) {
+		t.Helper()
+		home := t.TempDir()
+		data := filepath.Join(home, "chain", "data")
+		require.NoError(t, os.MkdirAll(filepath.Join(home, ".node-key"), 0o700))
+		require.NoError(t, os.MkdirAll(data, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".node-key", privValidatorStateFile), []byte(source), 0o600))
+		if target != "" {
+			require.NoError(t, os.WriteFile(filepath.Join(data, privValidatorStateFile), []byte(target), 0o600))
+		}
+		cmd := exec.Command("sh", "-c", tenantValidatorStateScript)
+		cmd.Env = append(os.Environ(), "HOME="+home, "DATA_DIR="+data)
+		err := cmd.Run()
+		content, readErr := os.ReadFile(filepath.Join(data, privValidatorStateFile))
+		require.NoError(t, readErr)
+		return content, err
+	}
+
+	t.Run("initializes absent state", func(t *testing.T) {
+		got, err := run(t, older, "")
+		require.NoError(t, err)
+		require.JSONEq(t, older, string(got))
+	})
+
+	t.Run("advances older on-volume state", func(t *testing.T) {
+		got, err := run(t, newer, older)
+		require.NoError(t, err)
+		require.JSONEq(t, newer, string(got))
+	})
+
+	t.Run("retains newer on-volume state", func(t *testing.T) {
+		got, err := run(t, older, newer)
+		require.NoError(t, err)
+		require.JSONEq(t, newer, string(got))
+	})
+
+	t.Run("rejects conflicting evidence at the same HRS", func(t *testing.T) {
+		conflict := `{"height":"10","round":0,"step":3,"signature":"Ag==","signbytes":"Ag=="}`
+		got, err := run(t, older, conflict)
+		require.Error(t, err)
+		require.JSONEq(t, conflict, string(got))
+	})
 }
 
 func TestTenantPodTokenIsolation(t *testing.T) {
