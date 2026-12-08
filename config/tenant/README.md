@@ -29,6 +29,7 @@ version-check containers that hold the projected API token run that exact digest
 | `TENANT_SNAPSHOT_URL_PREFIXES` | Optional comma-separated platform-approved URL prefixes for tenant-selected snapshot archives; empty disables snapshot restore |
 | `TENANT_ALLOWED_IMAGE_REPOSITORIES` | Comma-separated exact registry/repository paths; every selected image still requires `@sha256:` |
 | `TENANT_MAX_STORAGE` | Maximum working PVC request |
+| `TENANT_SNAPSHOT_RESTORE_USE_NODE_CPU` | Optional `true` lets snapshot download, verification and extraction use the chain container's CPU request and limit; omitted or `false` preserves the default init-container resources |
 
 One manager may reconcile several separately named, PFC-hosted nodes while every CR remains fixed
 at the platform-configured replica count (normally one). Each local Flux entry therefore produces
@@ -77,9 +78,11 @@ below one of those normalized scheme/host/port/path boundaries and must also set
 `snapshotSHA256`. The init container downloads the archive to the retained chain volume, verifies
 the digest before extraction and removes the temporary archive after success. `snapshotScript`
 remains forbidden. Budget working storage for both the compressed archive and restored data during
-initialization. The snapshot-restore container uses the chain container’s CPU request and limit
-from `spec.podTemplate.resources` for download, checksum verification and extraction. Namespace
-defaults apply to its memory and ephemeral storage.
+initialization. When `TENANT_SNAPSHOT_RESTORE_USE_NODE_CPU=true`, the snapshot-restore container
+uses the chain container’s CPU request and limit from `spec.podTemplate.resources` for download,
+checksum verification and extraction. Leave the flag disabled during an existing restore rollout
+so an operator upgrade does not change that Pod template. Namespace defaults apply to its memory
+and ephemeral storage.
 
 The runtime ServiceAccount does not auto-mount its token. The operator projects a short-lived token
 only into its own version-check init/sidecar containers; the chain binary receives no Kubernetes

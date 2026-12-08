@@ -782,14 +782,24 @@ func TestPodBuilder_SnapshotRestoreCPU(t *testing.T) {
 		Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("8Gi")},
 	}
 
-	for _, kind := range []string{cosmosv1.TenantCosmosFullNodeKind, cosmosv1.CosmosFullNodeController} {
-		t.Run(kind, func(t *testing.T) {
-			t.Setenv("OPERATOR_KIND", kind)
+	for _, tc := range []struct {
+		name       string
+		kind       string
+		useNodeCPU string
+		wantCPU    bool
+	}{
+		{name: "tenant feature disabled", kind: cosmosv1.TenantCosmosFullNodeKind},
+		{name: "tenant feature enabled", kind: cosmosv1.TenantCosmosFullNodeKind, useNodeCPU: "true", wantCPU: true},
+		{name: "standard controller ignores feature", kind: cosmosv1.CosmosFullNodeController, useNodeCPU: "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OPERATOR_KIND", tc.kind)
+			t.Setenv("TENANT_SNAPSHOT_RESTORE_USE_NODE_CPU", tc.useNodeCPU)
 			pod, err := NewPodBuilder(&crd).WithOrdinal(0).Build()
 			require.NoError(t, err)
 			restore, found := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == "snapshot-restore" })
 			require.True(t, found)
-			if kind == cosmosv1.TenantCosmosFullNodeKind {
+			if tc.wantCPU {
 				require.Equal(t, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}, restore.Resources.Requests)
 				require.Equal(t, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}, restore.Resources.Limits)
 			} else {
