@@ -30,6 +30,9 @@ storage auto-scaling, and self-healing.
   StatefulJob, ScheduledVolumeSnapshot, leader election, and per-node RBAC creation.
 - Node pods disable automatic token mounting. A short-lived API token is projected only into the
   operator-owned version-check containers; the untrusted chain binary receives no Kubernetes token.
+- A platform may optionally allow digest-verified snapshot restores from exact URL prefixes. Tenant
+  scripts remain forbidden. External identity Secrets may carry a validated signing high-water state;
+  the operator refuses same-H/R/S conflicts and never rolls back a newer on-volume state.
 - All `TENANT_*` policy variables documented in `config/tenant/README.md` are required. The
   controller validates them before it creates or updates any child resource and publishes a
   rejected spec as `status.phase=Error` without retrying.

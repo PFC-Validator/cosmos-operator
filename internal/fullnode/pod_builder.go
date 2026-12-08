@@ -302,6 +302,7 @@ func (b PodBuilder) WithOrdinal(ordinal int32) PodBuilder {
 					SecretName:  identitySecretName(b.crd, ordinal),
 					DefaultMode: ptr(int32(0440)),
 					Items:       identitySecretItems(),
+					Optional:    ptr(cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind),
 				},
 			},
 		},
@@ -394,7 +395,10 @@ func tenantAPIVolumeMount() corev1.VolumeMount {
 func identitySecretItems() []corev1.KeyToPath {
 	items := []corev1.KeyToPath{{Key: nodeKeyFile, Path: nodeKeyFile}}
 	if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
-		items = append(items, corev1.KeyToPath{Key: privValidatorKeyFile, Path: privValidatorKeyFile})
+		items = append(items,
+			corev1.KeyToPath{Key: privValidatorKeyFile, Path: privValidatorKeyFile},
+			corev1.KeyToPath{Key: privValidatorStateFile, Path: privValidatorStateFile},
+		)
 	}
 	return items
 }
@@ -410,6 +414,52 @@ const (
 	// Necessary for statesync
 	systemTmpDir = "/tmp"
 )
+
+const tenantValidatorStateScript = `set -eu
+SOURCE_STATE="$HOME/.node-key/priv_validator_state.json"
+TARGET_STATE="$DATA_DIR/priv_validator_state.json"
+
+if [ ! -f "$SOURCE_STATE" ]; then
+	exit 0
+fi
+
+state_tuple() {
+	jq -er '[(.height|tonumber), .round, .step] | @tsv' "$1"
+}
+
+SOURCE_TUPLE="$(state_tuple "$SOURCE_STATE")"
+mkdir -p "$DATA_DIR"
+if [ ! -f "$TARGET_STATE" ]; then
+	cp "$SOURCE_STATE" "$TARGET_STATE"
+	chmod 600 "$TARGET_STATE"
+	exit 0
+fi
+
+TARGET_TUPLE="$(state_tuple "$TARGET_STATE")"
+if [ "$TARGET_TUPLE" = "$SOURCE_TUPLE" ]; then
+	if [ "$(jq -cS . "$SOURCE_STATE")" != "$(jq -cS . "$TARGET_STATE")" ]; then
+		echo "Refusing conflicting validator state at identical height/round/step" >&2
+		exit 1
+	fi
+	exit 0
+fi
+
+SOURCE_HEIGHT="$(printf '%s' "$SOURCE_TUPLE" | cut -f1)"
+SOURCE_ROUND="$(printf '%s' "$SOURCE_TUPLE" | cut -f2)"
+SOURCE_STEP="$(printf '%s' "$SOURCE_TUPLE" | cut -f3)"
+TARGET_HEIGHT="$(printf '%s' "$TARGET_TUPLE" | cut -f1)"
+TARGET_ROUND="$(printf '%s' "$TARGET_TUPLE" | cut -f2)"
+TARGET_STEP="$(printf '%s' "$TARGET_TUPLE" | cut -f3)"
+
+if [ "$SOURCE_HEIGHT" -gt "$TARGET_HEIGHT" ] ||
+	{ [ "$SOURCE_HEIGHT" -eq "$TARGET_HEIGHT" ] && [ "$SOURCE_ROUND" -gt "$TARGET_ROUND" ]; } ||
+	{ [ "$SOURCE_HEIGHT" -eq "$TARGET_HEIGHT" ] && [ "$SOURCE_ROUND" -eq "$TARGET_ROUND" ] && [ "$SOURCE_STEP" -gt "$TARGET_STEP" ]; }; then
+	cp "$SOURCE_STATE" "$TARGET_STATE"
+	chmod 600 "$TARGET_STATE"
+else
+	echo "Retaining newer on-volume validator signing state."
+fi
+`
 
 // ChainHomeDir is the abs filepath for the chain's home directory.
 func ChainHomeDir(crd *cosmosv1.CosmosFullNode) string {
@@ -649,6 +699,18 @@ fi
 			Image:           resolveInfraToolImage(crd),
 			Command:         []string{cmd},
 			Args:            args,
+			Env:             env,
+			ImagePullPolicy: tpl.ImagePullPolicy,
+			WorkingDir:      workDir,
+		})
+	}
+
+	if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
+		required = append(required, corev1.Container{
+			Name:            "validator-state-init",
+			Image:           resolveInfraToolImage(crd),
+			Command:         []string{"sh"},
+			Args:            []string{"-c", tenantValidatorStateScript},
 			Env:             env,
 			ImagePullPolicy: tpl.ImagePullPolicy,
 			WorkingDir:      workDir,

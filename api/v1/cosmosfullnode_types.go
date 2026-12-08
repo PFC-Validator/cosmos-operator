@@ -581,6 +581,13 @@ type ChainSpec struct {
 	// +optional
 	SnapshotURL *string `json:"snapshotURL"`
 
+	// SHA-256 digest of the snapshot archive referenced by SnapshotURL.
+	// When set, the archive is verified before extraction. Tenant mode requires
+	// this field whenever SnapshotURL is configured.
+	// +kubebuilder:validation:Pattern="^[0-9a-f]{64}$"
+	// +optional
+	SnapshotSHA256 *string `json:"snapshotSHA256"`
+
 	// Specify shell (sh) script commands to properly download and process a snapshot archive.
 	// Prefer SnapshotURL if possible.
 	// The available shell commands are from docker image ghcr.io/pfc-validator/infra-toolkit, including wget and curl.

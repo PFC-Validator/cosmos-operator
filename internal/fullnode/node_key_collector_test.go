@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -110,6 +111,27 @@ func TestNodeKeyCollector_TenantExternalIdentity(t *testing.T) {
 		require.NoError(t, collectErr)
 		require.Equal(t, client.ObjectKey{Name: "val-a-0-identity", Namespace: namespace}, mClient.GetObjectKey)
 		require.Equal(t, nodeJSON, keys[client.ObjectKey{Name: "val-a-0", Namespace: namespace}].MarshaledNodeKey)
+	})
+
+	t.Run("accepts a valid optional signing high-water state", func(t *testing.T) {
+		state := fmt.Sprintf(`{"height":"24074915","round":0,"step":3,"signature":%q,"signbytes":"00"}`,
+			base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize)))
+		mClient := mockClient[*corev1.Secret]{Object: corev1.Secret{Data: map[string][]byte{
+			nodeKeyFile: nodeJSON, privValidatorKeyFile: validatorJSON,
+			privValidatorStateFile: []byte(state),
+		}}}
+		_, collectErr := NewNodeKeyCollector(&mClient).Collect(context.Background(), &crd)
+		require.NoError(t, collectErr)
+	})
+
+	t.Run("rejects an invalid signing high-water state", func(t *testing.T) {
+		mClient := mockClient[*corev1.Secret]{Object: corev1.Secret{Data: map[string][]byte{
+			nodeKeyFile: nodeJSON, privValidatorKeyFile: validatorJSON,
+			privValidatorStateFile: []byte(`{"height":"-1","round":0,"step":3}`),
+		}}}
+		_, collectErr := NewNodeKeyCollector(&mClient).Collect(context.Background(), &crd)
+		require.Error(t, collectErr)
+		require.Contains(t, collectErr.Error(), privValidatorStateFile)
 	})
 
 	t.Run("fails closed when validator key is missing", func(t *testing.T) {

@@ -26,6 +26,7 @@ version-check containers that hold the projected API token run that exact digest
 | `TENANT_FLUX_KUSTOMIZATION_NAME` | Exact Flux Kustomization name permitted in the CR inventory label |
 | `TENANT_FLUX_KUSTOMIZATION_NAMESPACE` | Exact Flux Kustomization namespace permitted in the CR inventory label |
 | `TENANT_GENESIS_URL_PREFIXES` | Comma-separated platform-approved URL prefixes for tenant-selected genesis objects |
+| `TENANT_SNAPSHOT_URL_PREFIXES` | Optional comma-separated platform-approved URL prefixes for tenant-selected snapshot archives; empty disables snapshot restore |
 | `TENANT_ALLOWED_IMAGE_REPOSITORIES` | Comma-separated exact registry/repository paths; every selected image still requires `@sha256:` |
 | `TENANT_MAX_STORAGE` | Maximum working PVC request |
 
@@ -51,22 +52,32 @@ to remain recorded while separately named replacement slots use the new active c
 
 Before a tenant node can reconcile, an external secret controller must materialize one Secret per
 instance named `<cr-name>-0-identity` (or the corresponding ordinal). It must contain
-`node_key.json` and `priv_validator_key.json` from the same validator identity. Tenant mode validates
+`node_key.json` and `priv_validator_key.json` from the same validator identity. It may also contain
+`priv_validator_state.json` with an explicit signing high-water state. Tenant mode validates
 the Ed25519 keys and address, mounts the Secret read-only, and copies both files into the persistent
-node home with mode `0600`. Missing identity fails closed; the operator never generates, adopts,
+node home with mode `0600`. The optional state is applied after snapshot restore: an absent state is
+initialized, a newer supplied H/R/S advances the on-volume state, a newer on-volume state is retained,
+and conflicting evidence at the same H/R/S fails closed. Missing identity fails closed; the operator never generates, adopts,
 updates or deletes these Secrets. Store private keys in the platform's secret manager and publish
 them with a tightly scoped `ExternalSecret`; never put key bytes in Git or a tenant CR.
 The platform overlay must also replace the fail-closed `resourceNames` marker in `rbac.yaml` with
 those exact Secret names. The manager reads them through the uncached API client using only `get`;
 it has no permission to list, watch, create, update, patch or delete Secrets.
 
-The policy rejects arbitrary containers and volumes, all unapproved downloads and scripts, mutable or out-of-scope images, node
+The policy rejects arbitrary containers and volumes, all scripts and unapproved downloads, mutable or out-of-scope images, node
 placement, priority, tolerations, external Services, malformed peers, arbitrary TOML, additional pods,
 instance overrides, self-healing, automatic snapshot selection and unapproved data sources. It also
 requires the platform-configured replica count, `Retain`, explicit CPU/memory/ephemeral-storage
 requests and limits, and one `ReadWriteOnce` working PVC per replica. Empty mode creates fresh
 working volumes for a network bootstrapped from the approved genesis. PVC-clone mode requires the
 one platform-approved source and a CSI driver that implements volume cloning.
+
+When the platform configures `TENANT_SNAPSHOT_URL_PREFIXES`, a tenant may set `snapshotURL` only
+below one of those normalized scheme/host/port/path boundaries and must also set an exact lowercase
+`snapshotSHA256`. The init container downloads the archive to the retained chain volume, verifies
+the digest before extraction and removes the temporary archive after success. `snapshotScript`
+remains forbidden. Budget working storage for both the compressed archive and restored data during
+initialization.
 
 The runtime ServiceAccount does not auto-mount its token. The operator projects a short-lived token
 only into its own version-check init/sidecar containers; the chain binary receives no Kubernetes

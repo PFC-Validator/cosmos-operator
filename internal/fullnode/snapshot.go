@@ -33,6 +33,9 @@ func DownloadSnapshotCommand(cfg cosmosv1.ChainSpec) (string, []string) {
 		args = append(args, fmt.Sprintf(snapshotScriptWrapper, *cfg.SnapshotScript))
 	case cfg.SnapshotURL != nil:
 		args = append(args, fmt.Sprintf(snapshotScriptWrapper, scriptDownloadSnapshot), "-s", *cfg.SnapshotURL)
+		if cfg.SnapshotSHA256 != nil {
+			args = append(args, *cfg.SnapshotSHA256)
+		}
 	default:
 		panic(errors.New("attempted to restore from a snapshot but snapshots are not configured"))
 	}

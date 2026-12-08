@@ -5572,6 +5572,13 @@ spec:
                                     skipInvariants:
                                         description: Skip x/crisis invariants check on startup.
                                         type: boolean
+                                    snapshotSHA256:
+                                        description: |-
+                                            SHA-256 digest of the snapshot archive referenced by SnapshotURL.
+                                            When set, the archive is verified before extraction. Tenant mode requires
+                                            this field whenever SnapshotURL is configured.
+                                        pattern: ^[0-9a-f]{64}$
+                                        type: string
                                     snapshotScript:
                                         description: |-
                                             Specify shell (sh) script commands to properly download and process a snapshot archive.

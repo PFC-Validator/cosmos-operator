@@ -6,9 +6,12 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
 	"github.com/bryanlabs/cosmos-operator/internal/kube"
@@ -33,6 +36,14 @@ type validatorKey struct {
 		Value ed25519.PublicKey `json:"value"`
 	} `json:"pub_key"`
 	PrivKey NodeKeyPrivKey `json:"priv_key"`
+}
+
+type validatorState struct {
+	Height    json.RawMessage `json:"height"`
+	Round     int64           `json:"round"`
+	Step      int8            `json:"step"`
+	Signature string          `json:"signature,omitempty"`
+	SignBytes string          `json:"signbytes,omitempty"`
 }
 
 func (nk NodeKey) ID() string {
@@ -209,6 +220,11 @@ func (c NodeKeyCollector) collectExternalIdentities(ctx context.Context, crd *co
 		if err := validateValidatorKey(validatorKeyContent); err != nil {
 			return nil, kube.UnrecoverableError(fmt.Errorf("invalid %s in tenant identity secret %s: %w", privValidatorKeyFile, name, err))
 		}
+		if state := secret.Data[privValidatorStateFile]; len(state) > 0 {
+			if err := validateValidatorState(state); err != nil {
+				return nil, kube.UnrecoverableError(fmt.Errorf("invalid %s in tenant identity secret %s: %w", privValidatorStateFile, name, err))
+			}
+		}
 
 		nodeKeys[client.ObjectKey{Name: instanceName(crd, i), Namespace: crd.Namespace}] = NodeKeyRepresenter{
 			NodeKey:          nodeKey,
@@ -216,6 +232,40 @@ func (c NodeKeyCollector) collectExternalIdentities(ctx context.Context, crd *co
 		}
 	}
 	return nodeKeys, nil
+}
+
+func validateValidatorState(content []byte) error {
+	var state validatorState
+	if err := json.Unmarshal(content, &state); err != nil {
+		return err
+	}
+	heightText := strings.Trim(string(state.Height), `"`)
+	height, err := strconv.ParseInt(heightText, 10, 64)
+	if err != nil || height < 0 {
+		return fmt.Errorf("height must be a non-negative decimal string")
+	}
+	if state.Round < 0 {
+		return fmt.Errorf("round must be non-negative")
+	}
+	if state.Step < 0 || state.Step > 3 {
+		return fmt.Errorf("step must be between 0 and 3")
+	}
+	if (state.Signature == "") != (state.SignBytes == "") {
+		return fmt.Errorf("signature and signbytes must either both be present or both be absent")
+	}
+	if height > 0 && state.Step > 0 && state.Signature == "" {
+		return fmt.Errorf("a signed high-water state must include signature and signbytes")
+	}
+	if state.Signature != "" {
+		signature, decodeErr := base64.StdEncoding.DecodeString(state.Signature)
+		if decodeErr != nil || len(signature) != ed25519.SignatureSize {
+			return fmt.Errorf("signature must be a base64-encoded Ed25519 signature")
+		}
+		if _, decodeErr := hex.DecodeString(state.SignBytes); decodeErr != nil || len(state.SignBytes) == 0 {
+			return fmt.Errorf("signbytes must be non-empty hexadecimal data")
+		}
+	}
+	return nil
 }
 
 func parseNodeKey(content []byte) (NodeKey, error) {

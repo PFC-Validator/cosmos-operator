@@ -77,6 +77,9 @@ spec:
         # normalized path boundaries; redirects are disabled by the downloader.
         - name: TENANT_GENESIS_URL_PREFIXES
           value: REPLACE-ME
+        # Optional. Empty keeps tenant snapshot restore disabled.
+        - name: TENANT_SNAPSHOT_URL_PREFIXES
+          value: ""
         # Comma-separated registry/repository paths. Tenant images must use one
         # of these exact repositories and remain pinned by @sha256:.
         - name: TENANT_ALLOWED_IMAGE_REPOSITORIES

@@ -18,10 +18,11 @@ import (
 )
 
 const (
-	configOverlayFile    = "config-overlay.toml"
-	appOverlayFile       = "app-overlay.toml"
-	nodeKeyFile          = "node_key.json"
-	privValidatorKeyFile = "priv_validator_key.json"
+	configOverlayFile      = "config-overlay.toml"
+	appOverlayFile         = "app-overlay.toml"
+	nodeKeyFile            = "node_key.json"
+	privValidatorKeyFile   = "priv_validator_key.json"
+	privValidatorStateFile = "priv_validator_state.json"
 )
 
 // BuildConfigMaps creates a ConfigMap with configuration to be mounted as files into containers.
