@@ -825,7 +825,7 @@ func TestTenantValidatorStateScript(t *testing.T) {
 		if target != "" {
 			require.NoError(t, os.WriteFile(filepath.Join(data, privValidatorStateFile), []byte(target), 0o600))
 		}
-		cmd := exec.Command("sh", "-c", tenantValidatorStateScript)
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", tenantValidatorStateScript)
 		cmd.Env = append(os.Environ(), "HOME="+home, "DATA_DIR="+data)
 		err := cmd.Run()
 		content, readErr := os.ReadFile(filepath.Join(data, privValidatorStateFile))

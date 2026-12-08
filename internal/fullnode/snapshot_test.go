@@ -110,7 +110,7 @@ func TestVerifiedSnapshotRestore(t *testing.T) {
 		url := server.URL + "/snapshot.tar.gz"
 		cfg := cosmosv1.ChainSpec{SnapshotURL: &url, SnapshotSHA256: &wantDigest}
 		cmdName, args := DownloadSnapshotCommand(cfg)
-		cmd := exec.Command(cmdName, args...)
+		cmd := exec.CommandContext(t.Context(), cmdName, args...)
 		cmd.Env = append(os.Environ(), "HOME="+home, "CHAIN_HOME="+home, "DATA_DIR="+dataDir)
 		runErr := cmd.Run()
 		content, readErr := os.ReadFile(filepath.Join(dataDir, "application.db", "fixture"))
