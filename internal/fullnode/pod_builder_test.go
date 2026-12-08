@@ -774,6 +774,32 @@ gaiad start --home /home/operator/cosmos`
 	})
 }
 
+func TestPodBuilder_SnapshotRestoreCPU(t *testing.T) {
+	crd := defaultCRD()
+	crd.Spec.ChainSpec.SnapshotURL = ptr("https://example.com/snapshot.tar.gz")
+	crd.Spec.PodTemplate.Resources = corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("3Gi")},
+		Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("8Gi")},
+	}
+
+	for _, kind := range []string{cosmosv1.TenantCosmosFullNodeKind, cosmosv1.CosmosFullNodeController} {
+		t.Run(kind, func(t *testing.T) {
+			t.Setenv("OPERATOR_KIND", kind)
+			pod, err := NewPodBuilder(&crd).WithOrdinal(0).Build()
+			require.NoError(t, err)
+			restore, found := lo.Find(pod.Spec.InitContainers, func(c corev1.Container) bool { return c.Name == "snapshot-restore" })
+			require.True(t, found)
+			if kind == cosmosv1.TenantCosmosFullNodeKind {
+				require.Equal(t, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")}, restore.Resources.Requests)
+				require.Equal(t, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}, restore.Resources.Limits)
+			} else {
+				require.Empty(t, restore.Resources.Requests)
+				require.Empty(t, restore.Resources.Limits)
+			}
+		})
+	}
+}
+
 func TestPodBuilder_TenantExternalIdentity(t *testing.T) {
 	t.Setenv("OPERATOR_KIND", cosmosv1.TenantCosmosFullNodeKind)
 

@@ -77,7 +77,9 @@ below one of those normalized scheme/host/port/path boundaries and must also set
 `snapshotSHA256`. The init container downloads the archive to the retained chain volume, verifies
 the digest before extraction and removes the temporary archive after success. `snapshotScript`
 remains forbidden. Budget working storage for both the compressed archive and restored data during
-initialization.
+initialization. The snapshot-restore container uses the chain container’s CPU request and limit
+from `spec.podTemplate.resources` for download, checksum verification and extraction. Namespace
+defaults apply to its memory and ephemeral storage.
 
 The runtime ServiceAccount does not auto-mount its token. The operator projects a short-lived token
 only into its own version-check init/sidecar containers; the chain binary receives no Kubernetes
