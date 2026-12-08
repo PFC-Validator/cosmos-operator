@@ -63,6 +63,11 @@ func BuildServices(crd *cosmosv1.CosmosFullNode) []diff.Resource[*corev1.Service
 			},
 		}
 		svc.Spec.Selector = map[string]string{kube.InstanceLabel: instanceName(crd, ordinal)}
+		// P2P must be reachable before the node reports ready. CometBFT nodes
+		// need peers to advance, while the readiness probe waits for the node to
+		// catch up; filtering not-ready endpoints creates a startup deadlock for
+		// a fresh network. This applies only to the per-instance P2P service.
+		svc.Spec.PublishNotReadyAddresses = true
 		if i < maxExternal {
 			preserveMergeInto(svc.Labels, crd.Spec.Service.P2PTemplate.Metadata.Labels)
 			preserveMergeInto(svc.Annotations, crd.Spec.Service.P2PTemplate.Metadata.Annotations)

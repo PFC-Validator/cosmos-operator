@@ -55,8 +55,9 @@ func TestBuildServices(t *testing.T) {
 						TargetPort: intstr.FromString("p2p"),
 					},
 				},
-				Selector: map[string]string{"app.kubernetes.io/instance": fmt.Sprintf("terra-%d", i)},
-				Type:     corev1.ServiceTypeClusterIP,
+				Selector:                 map[string]string{"app.kubernetes.io/instance": fmt.Sprintf("terra-%d", i)},
+				Type:                     corev1.ServiceTypeClusterIP,
+				PublishNotReadyAddresses: true,
 			}
 			// By default, expose the first p2p service publicly.
 			if i == 0 {
@@ -96,8 +97,9 @@ func TestBuildServices(t *testing.T) {
 						TargetPort: intstr.FromString("p2p"),
 					},
 				},
-				Selector: map[string]string{"app.kubernetes.io/instance": fmt.Sprintf("terra-%d", i)},
-				Type:     corev1.ServiceTypeClusterIP,
+				Selector:                 map[string]string{"app.kubernetes.io/instance": fmt.Sprintf("terra-%d", i)},
+				Type:                     corev1.ServiceTypeClusterIP,
+				PublishNotReadyAddresses: true,
 			}
 			if i == 0 {
 				wantP2PSpec.Type = corev1.ServiceTypeLoadBalancer
@@ -196,8 +198,9 @@ func TestBuildServices(t *testing.T) {
 						TargetPort: intstr.FromString("p2p"),
 					},
 				},
-				Selector: map[string]string{"app.kubernetes.io/instance": fmt.Sprintf("terra-%d", ordinal)},
-				Type:     corev1.ServiceTypeClusterIP,
+				Selector:                 map[string]string{"app.kubernetes.io/instance": fmt.Sprintf("terra-%d", ordinal)},
+				Type:                     corev1.ServiceTypeClusterIP,
+				PublishNotReadyAddresses: true,
 			}
 			// By default, expose the first p2p service publicly.
 			if i == 0 {
@@ -257,6 +260,7 @@ func TestBuildServices(t *testing.T) {
 			require.Empty(t, p2p.Labels["test"])
 			require.Equal(t, corev1.ServiceTypeClusterIP, p2p.Spec.Type, i)
 			require.Empty(t, p2p.Spec.ExternalTrafficPolicy, i)
+			require.True(t, p2p.Spec.PublishNotReadyAddresses, i)
 		}
 	})
 
@@ -275,6 +279,7 @@ func TestBuildServices(t *testing.T) {
 		require.Equal(t, "terra-rpc", rpc.Name)
 		require.Equal(t, "test", rpc.Namespace)
 		require.Equal(t, corev1.ServiceTypeClusterIP, rpc.Spec.Type)
+		require.False(t, rpc.Spec.PublishNotReadyAddresses)
 		require.Equal(t, map[string]string{"app.kubernetes.io/name": "terra"}, rpc.Spec.Selector)
 
 		wantLabels := map[string]string{
