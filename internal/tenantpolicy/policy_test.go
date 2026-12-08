@@ -1,6 +1,7 @@
 package tenantpolicy
 
 import (
+	"strings"
 	"testing"
 
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
@@ -33,6 +34,10 @@ func testPolicy() Policy {
 		},
 		SnapshotURLPrefixes: []string{
 			"http://pledgeway-checkpoints.pledgeway-checkpoints.svc.cluster.local/snapshots/",
+		},
+		StateSyncRPCOrigins: map[string]struct{}{
+			"https://rpc.pledge.pfc.zone:443":   {},
+			"https://rpc-2.pledge.pfc.zone:443": {},
 		},
 		AllowedImageRepositories: map[string]struct{}{
 			"ghcr.io/pfc-developer/heighliner/terra": {},
@@ -180,6 +185,41 @@ func TestPolicyAcceptsSyntacticallyValidTenantPeers(t *testing.T) {
 	require.ErrorContains(t, testPolicy().Validate(crd), "contains invalid peer")
 }
 
+func TestPolicyAcceptsOnlyBoundedStateSyncOverrides(t *testing.T) {
+	crd := validCR()
+	valid := `[statesync]
+enable = true
+rpc_servers = "https://rpc.pledge.pfc.zone,https://rpc-2.pledge.pfc.zone"
+trust_height = 24075980
+trust_hash = "` + strings.Repeat("A", 64) + `"
+trust_period = "168h"
+`
+	crd.Spec.ChainSpec.Comet.TomlOverrides = &valid
+	require.NoError(t, testPolicy().Validate(crd))
+
+	tests := map[string]string{
+		"unapproved host": strings.Replace(valid, "rpc-2.pledge.pfc.zone", "metadata.internal", 1),
+		"wrong scheme":    strings.Replace(valid, "https://rpc-2.pledge.pfc.zone", "http://rpc-2.pledge.pfc.zone:443", 1),
+		"p2p override":    valid + "\n[p2p]\npex = false\n",
+		"extra state key": strings.Replace(valid, "trust_period = \"168h\"", "trust_period = \"168h\"\ntemp_dir = \"/host\"", 1),
+		"one rpc server":  strings.Replace(valid, "https://rpc.pledge.pfc.zone,", "", 1),
+		"disabled":        strings.Replace(valid, "enable = true", "enable = false", 1),
+		"zero height":     strings.Replace(valid, "trust_height = 24075980", "trust_height = 0", 1),
+		"bad hash":        strings.Replace(valid, strings.Repeat("A", 64), "bad", 1),
+	}
+	for name, override := range tests {
+		t.Run(name, func(t *testing.T) {
+			candidate := validCR()
+			candidate.Spec.ChainSpec.Comet.TomlOverrides = &override
+			require.Error(t, testPolicy().Validate(candidate))
+		})
+	}
+
+	policy := testPolicy()
+	policy.StateSyncRPCOrigins = nil
+	require.ErrorContains(t, policy.Validate(crd), "state sync is not enabled by the platform")
+}
+
 func TestFromEnvFailsClosed(t *testing.T) {
 	values := map[string]string{
 		"OPERATOR_NAMESPACE":                  "pledgeway-network",
@@ -195,6 +235,7 @@ func TestFromEnvFailsClosed(t *testing.T) {
 		"TENANT_FLUX_KUSTOMIZATION_NAMESPACE": "flux-system",
 		"TENANT_GENESIS_URL_PREFIXES":         "http://pledgeway-genesis.pledgeway-network.svc.cluster.local/genesis/",
 		"TENANT_SNAPSHOT_URL_PREFIXES":        "http://pledgeway-checkpoints.pledgeway-checkpoints.svc.cluster.local/snapshots/",
+		"TENANT_STATE_SYNC_RPC_ORIGINS":       "https://rpc.pledge.pfc.zone,https://rpc-2.pledge.pfc.zone",
 		"TENANT_ALLOWED_IMAGE_REPOSITORIES":   "ghcr.io/pfc-developer/heighliner/terra",
 		"TENANT_MAX_STORAGE":                  "250Gi",
 	}
@@ -209,6 +250,7 @@ func TestFromEnvFailsClosed(t *testing.T) {
 	require.Contains(t, policy.PausedStorageClasses, "ssd-legacy-retain")
 	require.Contains(t, policy.AllowedImageRepositories, "ghcr.io/pfc-developer/heighliner/terra")
 	require.Equal(t, []string{"http://pledgeway-checkpoints.pledgeway-checkpoints.svc.cluster.local/snapshots/"}, policy.SnapshotURLPrefixes)
+	require.Contains(t, policy.StateSyncRPCOrigins, "https://rpc.pledge.pfc.zone:443")
 
 	t.Setenv("TENANT_REPLICAS", "0")
 	_, err = FromEnv()

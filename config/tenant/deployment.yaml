@@ -80,6 +80,10 @@ spec:
         # Optional. Empty keeps tenant snapshot restore disabled.
         - name: TENANT_SNAPSHOT_URL_PREFIXES
           value: ""
+        # Optional exact-origin allowlist for two CometBFT state-sync RPC
+        # servers. Empty keeps tenant state-sync TOML disabled.
+        - name: TENANT_STATE_SYNC_RPC_ORIGINS
+          value: ""
         # Comma-separated registry/repository paths. Tenant images must use one
         # of these exact repositories and remain pinned by @sha256:.
         - name: TENANT_ALLOWED_IMAGE_REPOSITORIES
