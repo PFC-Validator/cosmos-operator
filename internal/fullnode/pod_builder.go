@@ -694,7 +694,7 @@ fi
 
 	if willRestoreFromSnapshot(crd) {
 		cmd, args := DownloadSnapshotCommand(crd.Spec.ChainSpec)
-		required = append(required, corev1.Container{
+		restore := corev1.Container{
 			Name:            "snapshot-restore",
 			Image:           resolveInfraToolImage(crd),
 			Command:         []string{cmd},
@@ -702,7 +702,15 @@ fi
 			Env:             env,
 			ImagePullPolicy: tpl.ImagePullPolicy,
 			WorkingDir:      workDir,
-		})
+		}
+		if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
+			// Hashing and unpacking run before the chain starts and can use its CPU budget.
+			restore.Resources = corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: tpl.Resources.Requests[corev1.ResourceCPU].DeepCopy()},
+				Limits:   corev1.ResourceList{corev1.ResourceCPU: tpl.Resources.Limits[corev1.ResourceCPU].DeepCopy()},
+			}
+		}
+		required = append(required, restore)
 	}
 
 	if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {

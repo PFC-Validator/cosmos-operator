@@ -28,6 +28,7 @@ storage auto-scaling, and self-healing.
   `CosmosFullNode` manager from reconciling tenant-authored resources.
 - The manager cache and its Role are namespace-scoped. Tenant mode disables self-healing,
   StatefulJob, ScheduledVolumeSnapshot, leader election, and per-node RBAC creation.
+- The tenant snapshot-restore init container uses the chain CPU request and limit during bootstrap.
 - Node pods disable automatic token mounting. A short-lived API token is projected only into the
   operator-owned version-check containers; the untrusted chain binary receives no Kubernetes token.
 - A platform may optionally allow digest-verified snapshot restores from exact URL prefixes. Tenant
