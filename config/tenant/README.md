@@ -27,6 +27,7 @@ version-check containers that hold the projected API token run that exact digest
 | `TENANT_FLUX_KUSTOMIZATION_NAMESPACE` | Exact Flux Kustomization namespace permitted in the CR inventory label |
 | `TENANT_GENESIS_URL_PREFIXES` | Comma-separated platform-approved URL prefixes for tenant-selected genesis objects |
 | `TENANT_SNAPSHOT_URL_PREFIXES` | Optional comma-separated platform-approved URL prefixes for tenant-selected snapshot archives; empty disables snapshot restore |
+| `TENANT_STATE_SYNC_RPC_ORIGINS` | Optional comma-separated exact HTTP(S) origins for two tenant-selected CometBFT state-sync RPC servers; empty disables state-sync TOML |
 | `TENANT_ALLOWED_IMAGE_REPOSITORIES` | Comma-separated exact registry/repository paths; every selected image still requires `@sha256:` |
 | `TENANT_MAX_STORAGE` | Maximum working PVC request |
 | `TENANT_SNAPSHOT_RESTORE_USE_NODE_CPU` | Optional `true` lets snapshot download, verification and extraction use the chain container's CPU request and limit; omitted or `false` preserves the default init-container resources |
@@ -109,3 +110,10 @@ hostname, port and normalized path boundary against the platform prefixes; useri
 fragments and percent-encoded paths are rejected. The downloader refuses redirects. This lets a
 tenant rotate objects in its dedicated genesis path without turning each network operation into a
 platform change.
+
+When `TENANT_STATE_SYNC_RPC_ORIGINS` is non-empty, the tenant may supply one narrowly parsed
+`[statesync]` TOML table containing exactly `enable`, `rpc_servers`, `trust_height`, `trust_hash`
+and `trust_period`. State sync must be enabled, both RPC servers must use HTTP(S) origins from the
+platform allowlist, the height must be positive, the hash must be hexadecimal and the trust period
+must be a positive Go duration. Every other TOML table or key remains forbidden. NetworkPolicy must
+separately allow those RPC origins and the intended P2P snapshot providers.

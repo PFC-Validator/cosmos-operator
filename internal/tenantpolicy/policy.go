@@ -13,7 +13,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/BurntSushi/toml"
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
 	"github.com/bryanlabs/cosmos-operator/internal/kube"
 	corev1 "k8s.io/api/core/v1"
@@ -35,6 +37,7 @@ type Policy struct {
 	FluxKustomizationNamespace string
 	GenesisURLPrefixes         []string
 	SnapshotURLPrefixes        []string
+	StateSyncRPCOrigins        map[string]struct{}
 	AllowedImageRepositories   map[string]struct{}
 	MaxStorage                 resource.Quantity
 }
@@ -60,6 +63,7 @@ func FromEnv() (Policy, error) {
 		"TENANT_FLUX_KUSTOMIZATION_NAMESPACE": os.Getenv("TENANT_FLUX_KUSTOMIZATION_NAMESPACE"),
 		"TENANT_GENESIS_URL_PREFIXES":         os.Getenv("TENANT_GENESIS_URL_PREFIXES"),
 		"TENANT_SNAPSHOT_URL_PREFIXES":        os.Getenv("TENANT_SNAPSHOT_URL_PREFIXES"),
+		"TENANT_STATE_SYNC_RPC_ORIGINS":       os.Getenv("TENANT_STATE_SYNC_RPC_ORIGINS"),
 		"TENANT_ALLOWED_IMAGE_REPOSITORIES":   os.Getenv("TENANT_ALLOWED_IMAGE_REPOSITORIES"),
 		"TENANT_MAX_STORAGE":                  os.Getenv("TENANT_MAX_STORAGE"),
 	}
@@ -120,6 +124,10 @@ func FromEnv() (Policy, error) {
 	if err != nil {
 		return Policy{}, err
 	}
+	stateSyncRPCOrigins, err := parseStateSyncRPCOrigins(values["TENANT_STATE_SYNC_RPC_ORIGINS"])
+	if err != nil {
+		return Policy{}, err
+	}
 	resourceNamePrefix := strings.TrimSpace(values["TENANT_RESOURCE_NAME_PREFIX"])
 	if err := validateResourceNamePrefix(resourceNamePrefix); err != nil {
 		return Policy{}, err
@@ -138,6 +146,7 @@ func FromEnv() (Policy, error) {
 		FluxKustomizationNamespace: values["TENANT_FLUX_KUSTOMIZATION_NAMESPACE"],
 		GenesisURLPrefixes:         genesisURLPrefixes,
 		SnapshotURLPrefixes:        snapshotURLPrefixes,
+		StateSyncRPCOrigins:        stateSyncRPCOrigins,
 		AllowedImageRepositories:   imageRepositories,
 		MaxStorage:                 maxStorage,
 	}, nil
@@ -281,6 +290,109 @@ func parseSnapshotURLPrefixes(raw string) ([]string, error) {
 		result = append(result, value)
 	}
 	return result, nil
+}
+
+func parseStateSyncRPCOrigins(raw string) (map[string]struct{}, error) {
+	result := map[string]struct{}{}
+	for _, value := range strings.Split(raw, ",") {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		origin, err := normalizeStateSyncRPCOrigin(value)
+		if err != nil {
+			return nil, fmt.Errorf("TENANT_STATE_SYNC_RPC_ORIGINS contains invalid origin %q: %w", value, err)
+		}
+		result[origin] = struct{}{}
+	}
+	return result, nil
+}
+
+func normalizeStateSyncRPCOrigin(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", fmt.Errorf("must be an absolute HTTP(S) origin")
+	}
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port), nil
+}
+
+func validateStateSyncOverrides(raw string, allowedOrigins map[string]struct{}) error {
+	if len(allowedOrigins) == 0 {
+		return fmt.Errorf("state sync is not enabled by the platform")
+	}
+	var decoded map[string]any
+	if _, err := toml.Decode(raw, &decoded); err != nil {
+		return fmt.Errorf("must be valid TOML: %w", err)
+	}
+	if len(decoded) != 1 {
+		return fmt.Errorf("may contain only the statesync table")
+	}
+	rawStateSync, ok := decoded["statesync"]
+	if !ok {
+		return fmt.Errorf("must contain the statesync table")
+	}
+	stateSync, ok := rawStateSync.(map[string]any)
+	if !ok {
+		return fmt.Errorf("statesync must be a TOML table")
+	}
+	allowedKeys := map[string]struct{}{
+		"enable": {}, "rpc_servers": {}, "trust_height": {}, "trust_hash": {}, "trust_period": {},
+	}
+	for key := range stateSync {
+		if _, ok := allowedKeys[key]; !ok {
+			return fmt.Errorf("statesync.%s is forbidden", key)
+		}
+	}
+	for key := range allowedKeys {
+		if _, ok := stateSync[key]; !ok {
+			return fmt.Errorf("statesync.%s is required", key)
+		}
+	}
+	if enabled, ok := stateSync["enable"].(bool); !ok || !enabled {
+		return fmt.Errorf("statesync.enable must be true")
+	}
+	rpcServers, ok := stateSync["rpc_servers"].(string)
+	if !ok {
+		return fmt.Errorf("statesync.rpc_servers must be a string")
+	}
+	servers := strings.Split(rpcServers, ",")
+	if len(servers) != 2 {
+		return fmt.Errorf("statesync.rpc_servers must contain exactly two servers")
+	}
+	for _, server := range servers {
+		origin, err := normalizeStateSyncRPCOrigin(server)
+		if err != nil {
+			return fmt.Errorf("statesync.rpc_servers contains an invalid server")
+		}
+		if _, ok := allowedOrigins[origin]; !ok {
+			return fmt.Errorf("statesync.rpc_servers origin %q is not platform approved", strings.TrimSpace(server))
+		}
+	}
+	if height, ok := stateSync["trust_height"].(int64); !ok || height <= 0 {
+		return fmt.Errorf("statesync.trust_height must be a positive integer")
+	}
+	hash, ok := stateSync["trust_hash"].(string)
+	if !ok || len(hash) != 64 || strings.Trim(hash, "0123456789abcdefABCDEF") != "" {
+		return fmt.Errorf("statesync.trust_hash must be a 64-character hexadecimal digest")
+	}
+	trustPeriod, ok := stateSync["trust_period"].(string)
+	if !ok {
+		return fmt.Errorf("statesync.trust_period must be a duration string")
+	}
+	duration, err := time.ParseDuration(trustPeriod)
+	if err != nil || duration <= 0 {
+		return fmt.Errorf("statesync.trust_period must be a positive duration")
+	}
+	return nil
 }
 
 func parseSafeGenesisURL(raw string) (*url.URL, error) {
@@ -451,7 +563,11 @@ func (p Policy) validateChain(spec cosmosv1.ChainSpec, violations *[]string) {
 		"spec.chain.config seeds and peer ID overrides are forbidden")
 	reject(spec.Comet.MaxInboundPeers != nil || spec.Comet.MaxOutboundPeers != nil, "spec.chain.config peer limits are platform controlled")
 	reject(len(spec.Comet.CorsAllowedOrigins) != 0, "spec.chain.config.corsAllowedOrigins is forbidden")
-	reject(spec.Comet.TomlOverrides != nil, "spec.chain.config.overrides is forbidden")
+	if spec.Comet.TomlOverrides != nil {
+		if err := validateStateSyncOverrides(*spec.Comet.TomlOverrides, p.StateSyncRPCOrigins); err != nil {
+			*violations = append(*violations, fmt.Sprintf("spec.chain.config.overrides %s", err))
+		}
+	}
 	reject(spec.App.APIEnableUnsafeCORS || spec.App.GRPCWebEnableUnsafeCORS, "spec.chain.app unsafe CORS is forbidden")
 	reject(spec.App.TomlOverrides != nil, "spec.chain.app.overrides is forbidden")
 	lastHeight := uint64(0)
