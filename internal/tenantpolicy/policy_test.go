@@ -35,6 +35,9 @@ func testPolicy() Policy {
 		SnapshotURLPrefixes: []string{
 			"http://pledgeway-checkpoints.pledgeway-checkpoints.svc.cluster.local/snapshots/",
 		},
+		SnapshotMirrorURLPrefixes: []string{
+			"http://pledge-snapshot-cache.pledge-snapshot-cache.svc.cluster.local/sha256/",
+		},
 		StateSyncRPCOrigins: map[string]struct{}{
 			"https://rpc.pledge.pfc.zone:443":   {},
 			"https://rpc-2.pledge.pfc.zone:443": {},
@@ -222,22 +225,24 @@ trust_period = "168h"
 
 func TestFromEnvFailsClosed(t *testing.T) {
 	values := map[string]string{
-		"OPERATOR_NAMESPACE":                  "pledgeway-network",
-		"TENANT_RESOURCE_NAME_PREFIX":         "val-",
-		"TENANT_REPLICAS":                     "1",
-		"TENANT_ALLOW_PAUSE":                  "true",
-		"TENANT_SERVICE_ACCOUNT":              "tenant-cosmos-node",
-		"TENANT_STORAGE_CLASS":                "ssd-thin-retain",
-		"TENANT_PAUSED_STORAGE_CLASSES":       "ssd-legacy-retain,ssd-old-retain",
-		"TENANT_STORAGE_MODE":                 "empty",
-		"TENANT_SOURCE_PVC":                   "",
-		"TENANT_FLUX_KUSTOMIZATION_NAME":      "pledgeway-network-nodes",
-		"TENANT_FLUX_KUSTOMIZATION_NAMESPACE": "flux-system",
-		"TENANT_GENESIS_URL_PREFIXES":         "http://pledgeway-genesis.pledgeway-network.svc.cluster.local/genesis/",
-		"TENANT_SNAPSHOT_URL_PREFIXES":        "http://pledgeway-checkpoints.pledgeway-checkpoints.svc.cluster.local/snapshots/",
-		"TENANT_STATE_SYNC_RPC_ORIGINS":       "https://rpc.pledge.pfc.zone,https://rpc-2.pledge.pfc.zone",
-		"TENANT_ALLOWED_IMAGE_REPOSITORIES":   "ghcr.io/pfc-developer/heighliner/terra",
-		"TENANT_MAX_STORAGE":                  "250Gi",
+		"OPERATOR_NAMESPACE":                    "pledgeway-network",
+		"TENANT_RESOURCE_NAME_PREFIX":           "val-",
+		"TENANT_REPLICAS":                       "1",
+		"TENANT_ALLOW_PAUSE":                    "true",
+		"TENANT_SERVICE_ACCOUNT":                "tenant-cosmos-node",
+		"TENANT_STORAGE_CLASS":                  "ssd-thin-retain",
+		"TENANT_PAUSED_STORAGE_CLASSES":         "ssd-legacy-retain,ssd-old-retain",
+		"TENANT_STORAGE_MODE":                   "empty",
+		"TENANT_SOURCE_PVC":                     "",
+		"TENANT_FLUX_KUSTOMIZATION_NAME":        "pledgeway-network-nodes",
+		"TENANT_FLUX_KUSTOMIZATION_NAMESPACE":   "flux-system",
+		"TENANT_GENESIS_URL_PREFIXES":           "http://pledgeway-genesis.pledgeway-network.svc.cluster.local/genesis/",
+		"TENANT_SNAPSHOT_URL_PREFIXES":          "http://pledgeway-checkpoints.pledgeway-checkpoints.svc.cluster.local/snapshots/",
+		"TENANT_SNAPSHOT_MIRROR_URL_PREFIXES":   "http://pledge-snapshot-cache.pledge-snapshot-cache.svc.cluster.local/sha256/",
+		"TENANT_ALLOW_SNAPSHOT_ORIGIN_FALLBACK": "false",
+		"TENANT_STATE_SYNC_RPC_ORIGINS":         "https://rpc.pledge.pfc.zone,https://rpc-2.pledge.pfc.zone",
+		"TENANT_ALLOWED_IMAGE_REPOSITORIES":     "ghcr.io/pfc-developer/heighliner/terra",
+		"TENANT_MAX_STORAGE":                    "250Gi",
 	}
 	for key, value := range values {
 		t.Setenv(key, value)
@@ -250,6 +255,8 @@ func TestFromEnvFailsClosed(t *testing.T) {
 	require.Contains(t, policy.PausedStorageClasses, "ssd-legacy-retain")
 	require.Contains(t, policy.AllowedImageRepositories, "ghcr.io/pfc-developer/heighliner/terra")
 	require.Equal(t, []string{"http://pledgeway-checkpoints.pledgeway-checkpoints.svc.cluster.local/snapshots/"}, policy.SnapshotURLPrefixes)
+	require.Equal(t, []string{"http://pledge-snapshot-cache.pledge-snapshot-cache.svc.cluster.local/sha256/"}, policy.SnapshotMirrorURLPrefixes)
+	require.False(t, policy.AllowSnapshotOriginFallback)
 	require.Contains(t, policy.StateSyncRPCOrigins, "https://rpc.pledge.pfc.zone:443")
 
 	t.Setenv("TENANT_REPLICAS", "0")
@@ -262,6 +269,10 @@ func TestFromEnvFailsClosed(t *testing.T) {
 	require.EqualError(t, err, "TENANT_ALLOW_PAUSE must be true or false")
 
 	t.Setenv("TENANT_ALLOW_PAUSE", "true")
+	t.Setenv("TENANT_ALLOW_SNAPSHOT_ORIGIN_FALLBACK", "yes")
+	_, err = FromEnv()
+	require.EqualError(t, err, "TENANT_ALLOW_SNAPSHOT_ORIGIN_FALLBACK must be true or false")
+	t.Setenv("TENANT_ALLOW_SNAPSHOT_ORIGIN_FALLBACK", "false")
 	t.Setenv("TENANT_PAUSED_STORAGE_CLASSES", "Not-A-Storage-Class")
 	_, err = FromEnv()
 	require.EqualError(t, err, `TENANT_PAUSED_STORAGE_CLASSES contains invalid storage class "Not-A-Storage-Class"`)
@@ -321,6 +332,21 @@ func TestPolicyAcceptsOnlyVerifiedApprovedSnapshots(t *testing.T) {
 	crd.Spec.ChainSpec.SnapshotSHA256 = &sha
 	require.NoError(t, testPolicy().Validate(crd))
 
+	crd.Spec.ChainSpec.SnapshotMirrorURLs = []string{
+		"http://pledge-snapshot-cache.pledge-snapshot-cache.svc.cluster.local/sha256/" + sha + "/node-data.tar.gz",
+	}
+	require.NoError(t, testPolicy().Validate(crd))
+	crd.Spec.ChainSpec.SnapshotMirrorFallbackToOrigin = true
+	require.ErrorContains(t, testPolicy().Validate(crd), "disabled by the platform")
+	policy := testPolicy()
+	policy.AllowSnapshotOriginFallback = true
+	require.NoError(t, policy.Validate(crd))
+	crd.Spec.ChainSpec.SnapshotMirrorFallbackToOrigin = false
+
+	crd.Spec.ChainSpec.SnapshotMirrorURLs = []string{"http://unapproved.example/snapshot.tar.gz"}
+	require.ErrorContains(t, testPolicy().Validate(crd), "snapshotMirrorURLs")
+	crd.Spec.ChainSpec.SnapshotMirrorURLs = nil
+
 	badURL := "http://pledgeway-checkpoints.pledgeway-checkpoints.svc.cluster.local/other/archive.tar.gz"
 	crd.Spec.ChainSpec.SnapshotURL = &badURL
 	require.ErrorContains(t, testPolicy().Validate(crd), "platform-approved URL prefix")
@@ -333,6 +359,11 @@ func TestPolicyAcceptsOnlyVerifiedApprovedSnapshots(t *testing.T) {
 	crd.Spec.ChainSpec.SnapshotURL = nil
 	crd.Spec.ChainSpec.SnapshotSHA256 = &sha
 	require.ErrorContains(t, testPolicy().Validate(crd), "requires snapshotURL")
+
+	crd.Spec.ChainSpec.SnapshotMirrorURLs = []string{
+		"http://pledge-snapshot-cache.pledge-snapshot-cache.svc.cluster.local/sha256/" + sha + "/node-data.tar.gz",
+	}
+	require.ErrorContains(t, testPolicy().Validate(crd), "require snapshotURL and snapshotSHA256")
 }
 
 func TestPolicyRejectsEscapeHatches(t *testing.T) {

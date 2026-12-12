@@ -5,26 +5,57 @@ set -eu
 
 SNAPSHOT_URL="$1"
 SNAPSHOT_SHA256="${2:-}"
+SNAPSHOT_MIRROR_FALLBACK="${3:-false}"
+shift 3 || true
 SNAPSHOT_ARCHIVE=""
 
 download() {
-  wget -c --max-redirect=0 "$@"
+  # Bound every source attempt so a blackholed cache cannot hold the restore
+  # forever. GNU wget applies read-timeout to each stalled read and tries each
+  # URL at most three times before the next mirror is considered.
+  wget -c --max-redirect=0 --connect-timeout=15 --read-timeout=60 --tries=3 "$@"
 }
 
 echo "Downloading snapshot archive $SNAPSHOT_URL to $CHAIN_HOME..."
 
 if test -n "$SNAPSHOT_SHA256"; then
   SNAPSHOT_ARCHIVE="$CHAIN_HOME/.snapshot-archive"
-  rm -f "$SNAPSHOT_ARCHIVE"
-  echo "Downloading snapshot archive for SHA-256 verification..."
-  download -O "$SNAPSHOT_ARCHIVE" "$SNAPSHOT_URL"
-  ACTUAL_SHA256="$(sha256sum "$SNAPSHOT_ARCHIVE" | awk '{print $1}')"
-  if test "$ACTUAL_SHA256" != "$SNAPSHOT_SHA256"; then
-    echo "Snapshot SHA-256 mismatch: expected $SNAPSHOT_SHA256, got $ACTUAL_SHA256" >&2
-    rm -f "$SNAPSHOT_ARCHIVE"
+  SNAPSHOT_PARTIAL="$SNAPSHOT_ARCHIVE.partial"
+  rm -f "$SNAPSHOT_ARCHIVE" "$SNAPSHOT_PARTIAL"
+  verified=""
+
+  try_candidate() {
+    candidate="$1"
+    echo "Downloading snapshot archive from $candidate for SHA-256 verification..."
+    if download -O "$SNAPSHOT_PARTIAL" "$candidate"; then
+      ACTUAL_SHA256="$(sha256sum "$SNAPSHOT_PARTIAL" | awk '{print $1}')"
+      if test "$ACTUAL_SHA256" = "$SNAPSHOT_SHA256"; then
+        mv "$SNAPSHOT_PARTIAL" "$SNAPSHOT_ARCHIVE"
+        verified="$candidate"
+        return 0
+      fi
+      echo "Snapshot SHA-256 mismatch from $candidate: expected $SNAPSHOT_SHA256, got $ACTUAL_SHA256" >&2
+    else
+      echo "Snapshot download failed from $candidate" >&2
+    fi
+    rm -f "$SNAPSHOT_PARTIAL"
+    return 1
+  }
+
+  mirror_count="$#"
+  for candidate in "$@"; do
+    if try_candidate "$candidate"; then
+      break
+    fi
+  done
+  if test -z "$verified" && { test "$mirror_count" -eq 0 || test "$SNAPSHOT_MIRROR_FALLBACK" = "true"; }; then
+    try_candidate "$SNAPSHOT_URL" || true
+  fi
+  if test -z "$verified"; then
+    echo "No snapshot source produced the expected SHA-256." >&2
     exit 1
   fi
-  echo "Snapshot SHA-256 verified."
+  echo "Snapshot SHA-256 verified from $verified."
 fi
 
 snapshot_bytes() {

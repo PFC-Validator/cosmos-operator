@@ -24,22 +24,24 @@ import (
 
 // Policy is the platform-owned allowlist for a bounded set of tenant-managed full nodes.
 type Policy struct {
-	Namespace                  string
-	ResourceNamePrefix         string
-	Replicas                   int32
-	AllowPause                 bool
-	ServiceAccountName         string
-	StorageClassName           string
-	PausedStorageClasses       map[string]struct{}
-	StorageMode                string
-	SourcePVCName              string
-	FluxKustomizationName      string
-	FluxKustomizationNamespace string
-	GenesisURLPrefixes         []string
-	SnapshotURLPrefixes        []string
-	StateSyncRPCOrigins        map[string]struct{}
-	AllowedImageRepositories   map[string]struct{}
-	MaxStorage                 resource.Quantity
+	Namespace                   string
+	ResourceNamePrefix          string
+	Replicas                    int32
+	AllowPause                  bool
+	ServiceAccountName          string
+	StorageClassName            string
+	PausedStorageClasses        map[string]struct{}
+	StorageMode                 string
+	SourcePVCName               string
+	FluxKustomizationName       string
+	FluxKustomizationNamespace  string
+	GenesisURLPrefixes          []string
+	SnapshotURLPrefixes         []string
+	SnapshotMirrorURLPrefixes   []string
+	AllowSnapshotOriginFallback bool
+	StateSyncRPCOrigins         map[string]struct{}
+	AllowedImageRepositories    map[string]struct{}
+	MaxStorage                  resource.Quantity
 }
 
 const (
@@ -50,22 +52,24 @@ const (
 // FromEnv builds a fail-closed policy from the tenant operator Deployment.
 func FromEnv() (Policy, error) {
 	values := map[string]string{
-		"OPERATOR_NAMESPACE":                  os.Getenv("OPERATOR_NAMESPACE"),
-		"TENANT_RESOURCE_NAME_PREFIX":         os.Getenv("TENANT_RESOURCE_NAME_PREFIX"),
-		"TENANT_REPLICAS":                     os.Getenv("TENANT_REPLICAS"),
-		"TENANT_ALLOW_PAUSE":                  os.Getenv("TENANT_ALLOW_PAUSE"),
-		"TENANT_SERVICE_ACCOUNT":              os.Getenv("TENANT_SERVICE_ACCOUNT"),
-		"TENANT_STORAGE_CLASS":                os.Getenv("TENANT_STORAGE_CLASS"),
-		"TENANT_PAUSED_STORAGE_CLASSES":       os.Getenv("TENANT_PAUSED_STORAGE_CLASSES"),
-		"TENANT_STORAGE_MODE":                 os.Getenv("TENANT_STORAGE_MODE"),
-		"TENANT_SOURCE_PVC":                   os.Getenv("TENANT_SOURCE_PVC"),
-		"TENANT_FLUX_KUSTOMIZATION_NAME":      os.Getenv("TENANT_FLUX_KUSTOMIZATION_NAME"),
-		"TENANT_FLUX_KUSTOMIZATION_NAMESPACE": os.Getenv("TENANT_FLUX_KUSTOMIZATION_NAMESPACE"),
-		"TENANT_GENESIS_URL_PREFIXES":         os.Getenv("TENANT_GENESIS_URL_PREFIXES"),
-		"TENANT_SNAPSHOT_URL_PREFIXES":        os.Getenv("TENANT_SNAPSHOT_URL_PREFIXES"),
-		"TENANT_STATE_SYNC_RPC_ORIGINS":       os.Getenv("TENANT_STATE_SYNC_RPC_ORIGINS"),
-		"TENANT_ALLOWED_IMAGE_REPOSITORIES":   os.Getenv("TENANT_ALLOWED_IMAGE_REPOSITORIES"),
-		"TENANT_MAX_STORAGE":                  os.Getenv("TENANT_MAX_STORAGE"),
+		"OPERATOR_NAMESPACE":                    os.Getenv("OPERATOR_NAMESPACE"),
+		"TENANT_RESOURCE_NAME_PREFIX":           os.Getenv("TENANT_RESOURCE_NAME_PREFIX"),
+		"TENANT_REPLICAS":                       os.Getenv("TENANT_REPLICAS"),
+		"TENANT_ALLOW_PAUSE":                    os.Getenv("TENANT_ALLOW_PAUSE"),
+		"TENANT_SERVICE_ACCOUNT":                os.Getenv("TENANT_SERVICE_ACCOUNT"),
+		"TENANT_STORAGE_CLASS":                  os.Getenv("TENANT_STORAGE_CLASS"),
+		"TENANT_PAUSED_STORAGE_CLASSES":         os.Getenv("TENANT_PAUSED_STORAGE_CLASSES"),
+		"TENANT_STORAGE_MODE":                   os.Getenv("TENANT_STORAGE_MODE"),
+		"TENANT_SOURCE_PVC":                     os.Getenv("TENANT_SOURCE_PVC"),
+		"TENANT_FLUX_KUSTOMIZATION_NAME":        os.Getenv("TENANT_FLUX_KUSTOMIZATION_NAME"),
+		"TENANT_FLUX_KUSTOMIZATION_NAMESPACE":   os.Getenv("TENANT_FLUX_KUSTOMIZATION_NAMESPACE"),
+		"TENANT_GENESIS_URL_PREFIXES":           os.Getenv("TENANT_GENESIS_URL_PREFIXES"),
+		"TENANT_SNAPSHOT_URL_PREFIXES":          os.Getenv("TENANT_SNAPSHOT_URL_PREFIXES"),
+		"TENANT_SNAPSHOT_MIRROR_URL_PREFIXES":   os.Getenv("TENANT_SNAPSHOT_MIRROR_URL_PREFIXES"),
+		"TENANT_ALLOW_SNAPSHOT_ORIGIN_FALLBACK": os.Getenv("TENANT_ALLOW_SNAPSHOT_ORIGIN_FALLBACK"),
+		"TENANT_STATE_SYNC_RPC_ORIGINS":         os.Getenv("TENANT_STATE_SYNC_RPC_ORIGINS"),
+		"TENANT_ALLOWED_IMAGE_REPOSITORIES":     os.Getenv("TENANT_ALLOWED_IMAGE_REPOSITORIES"),
+		"TENANT_MAX_STORAGE":                    os.Getenv("TENANT_MAX_STORAGE"),
 	}
 	for _, key := range []string{
 		"OPERATOR_NAMESPACE", "TENANT_RESOURCE_NAME_PREFIX", "TENANT_REPLICAS",
@@ -90,6 +94,14 @@ func FromEnv() (Policy, error) {
 		allowPause = true
 	default:
 		return Policy{}, fmt.Errorf("TENANT_ALLOW_PAUSE must be true or false")
+	}
+	allowSnapshotOriginFallback := false
+	switch values["TENANT_ALLOW_SNAPSHOT_ORIGIN_FALLBACK"] {
+	case "", "false":
+	case "true":
+		allowSnapshotOriginFallback = true
+	default:
+		return Policy{}, fmt.Errorf("TENANT_ALLOW_SNAPSHOT_ORIGIN_FALLBACK must be true or false")
 	}
 
 	storageMode := values["TENANT_STORAGE_MODE"]
@@ -124,6 +136,10 @@ func FromEnv() (Policy, error) {
 	if err != nil {
 		return Policy{}, err
 	}
+	snapshotMirrorURLPrefixes, err := parseSnapshotMirrorURLPrefixes(values["TENANT_SNAPSHOT_MIRROR_URL_PREFIXES"])
+	if err != nil {
+		return Policy{}, err
+	}
 	stateSyncRPCOrigins, err := parseStateSyncRPCOrigins(values["TENANT_STATE_SYNC_RPC_ORIGINS"])
 	if err != nil {
 		return Policy{}, err
@@ -133,22 +149,24 @@ func FromEnv() (Policy, error) {
 		return Policy{}, err
 	}
 	return Policy{
-		Namespace:                  values["OPERATOR_NAMESPACE"],
-		ResourceNamePrefix:         resourceNamePrefix,
-		Replicas:                   int32(replicas),
-		AllowPause:                 allowPause,
-		ServiceAccountName:         values["TENANT_SERVICE_ACCOUNT"],
-		StorageClassName:           values["TENANT_STORAGE_CLASS"],
-		PausedStorageClasses:       pausedStorageClasses,
-		StorageMode:                storageMode,
-		SourcePVCName:              values["TENANT_SOURCE_PVC"],
-		FluxKustomizationName:      values["TENANT_FLUX_KUSTOMIZATION_NAME"],
-		FluxKustomizationNamespace: values["TENANT_FLUX_KUSTOMIZATION_NAMESPACE"],
-		GenesisURLPrefixes:         genesisURLPrefixes,
-		SnapshotURLPrefixes:        snapshotURLPrefixes,
-		StateSyncRPCOrigins:        stateSyncRPCOrigins,
-		AllowedImageRepositories:   imageRepositories,
-		MaxStorage:                 maxStorage,
+		Namespace:                   values["OPERATOR_NAMESPACE"],
+		ResourceNamePrefix:          resourceNamePrefix,
+		Replicas:                    int32(replicas),
+		AllowPause:                  allowPause,
+		ServiceAccountName:          values["TENANT_SERVICE_ACCOUNT"],
+		StorageClassName:            values["TENANT_STORAGE_CLASS"],
+		PausedStorageClasses:        pausedStorageClasses,
+		StorageMode:                 storageMode,
+		SourcePVCName:               values["TENANT_SOURCE_PVC"],
+		FluxKustomizationName:       values["TENANT_FLUX_KUSTOMIZATION_NAME"],
+		FluxKustomizationNamespace:  values["TENANT_FLUX_KUSTOMIZATION_NAMESPACE"],
+		GenesisURLPrefixes:          genesisURLPrefixes,
+		SnapshotURLPrefixes:         snapshotURLPrefixes,
+		SnapshotMirrorURLPrefixes:   snapshotMirrorURLPrefixes,
+		AllowSnapshotOriginFallback: allowSnapshotOriginFallback,
+		StateSyncRPCOrigins:         stateSyncRPCOrigins,
+		AllowedImageRepositories:    imageRepositories,
+		MaxStorage:                  maxStorage,
 	}, nil
 }
 
@@ -286,6 +304,21 @@ func parseSnapshotURLPrefixes(raw string) ([]string, error) {
 		}
 		if _, err := parseSafeGenesisURL(value); err != nil {
 			return nil, fmt.Errorf("TENANT_SNAPSHOT_URL_PREFIXES contains invalid prefix %q: %w", value, err)
+		}
+		result = append(result, value)
+	}
+	return result, nil
+}
+
+func parseSnapshotMirrorURLPrefixes(raw string) ([]string, error) {
+	var result []string
+	for _, value := range strings.Split(raw, ",") {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, err := parseSafeGenesisURL(value); err != nil {
+			return nil, fmt.Errorf("TENANT_SNAPSHOT_MIRROR_URL_PREFIXES contains invalid prefix %q: %w", value, err)
 		}
 		result = append(result, value)
 	}
@@ -553,6 +586,16 @@ func (p Policy) validateChain(spec cosmosv1.ChainSpec, violations *[]string) {
 	} else {
 		reject(spec.SnapshotSHA256 != nil, "spec.chain.snapshotSHA256 requires snapshotURL")
 	}
+	for _, mirror := range spec.SnapshotMirrorURLs {
+		reject(!genesisURLAllowed(mirror, p.SnapshotMirrorURLPrefixes),
+			"spec.chain.snapshotMirrorURLs must be below a platform-approved URL prefix")
+	}
+	reject(len(spec.SnapshotMirrorURLs) != 0 && (spec.SnapshotURL == nil || spec.SnapshotSHA256 == nil),
+		"spec.chain.snapshotMirrorURLs require snapshotURL and snapshotSHA256")
+	reject(spec.SnapshotMirrorFallbackToOrigin && len(spec.SnapshotMirrorURLs) == 0,
+		"spec.chain.snapshotMirrorFallbackToOrigin requires snapshotMirrorURLs")
+	reject(spec.SnapshotMirrorFallbackToOrigin && !p.AllowSnapshotOriginFallback,
+		"spec.chain.snapshotMirrorFallbackToOrigin is disabled by the platform")
 	reject(len(spec.AdditionalInitArgs) != 0, "spec.chain.additionalInitArgs is forbidden")
 	reject(len(spec.AdditionalStartArgs) != 0, "spec.chain.additionalStartArgs is forbidden")
 	reject(spec.PrivvalSleepSeconds != nil, "spec.chain.privvalSleepSeconds is forbidden")

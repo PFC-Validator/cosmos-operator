@@ -810,6 +810,15 @@ func TestPodBuilder_SnapshotRestoreCPU(t *testing.T) {
 	}
 }
 
+func TestPodBuilderRejectsInvalidSnapshotMirrors(t *testing.T) {
+	crd := defaultCRD()
+	crd.Spec.ChainSpec.SnapshotURL = ptr("https://example.com/snapshot.tar.gz")
+	crd.Spec.ChainSpec.SnapshotMirrorURLs = []string{"http://cache/snapshot.tar.gz"}
+
+	_, err := NewPodBuilder(&crd).WithOrdinal(0).Build()
+	require.ErrorContains(t, err, "snapshot mirror URLs require snapshot URL and SHA-256")
+}
+
 func TestPodBuilder_TenantExternalIdentity(t *testing.T) {
 	t.Setenv("OPERATOR_KIND", cosmosv1.TenantCosmosFullNodeKind)
 

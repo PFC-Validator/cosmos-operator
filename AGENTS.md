@@ -36,6 +36,9 @@ storage auto-scaling, and self-healing.
 - A platform may optionally allow digest-verified snapshot restores from exact URL prefixes. Tenant
   scripts remain forbidden. External identity Secrets may carry a validated signing high-water state;
   the operator refuses same-H/R/S conflicts and never rolls back a newer on-volume state.
+- Snapshot restores may use platform-allowlisted mirror URLs while retaining the canonical public
+  URL as provenance. Mirrors are digest-gated and fail closed by default; origin fallback requires
+  an explicit CR switch plus a platform-owned policy opt-in.
 - A platform may optionally allow native CometBFT state sync from exact RPC origins. Tenant mode
   accepts only the five required `[statesync]` keys and continues to reject every other TOML table.
 - All `TENANT_*` policy variables documented in `config/tenant/README.md` are required. The

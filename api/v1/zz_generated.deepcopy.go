@@ -110,6 +110,11 @@ func (in *ChainSpec) DeepCopyInto(out *ChainSpec) {
 		*out = new(string)
 		**out = **in
 	}
+	if in.SnapshotMirrorURLs != nil {
+		in, out := &in.SnapshotMirrorURLs, &out.SnapshotMirrorURLs
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.SnapshotScript != nil {
 		in, out := &in.SnapshotScript, &out.SnapshotScript
 		*out = new(string)

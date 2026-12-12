@@ -33,6 +33,7 @@ const (
 type PodBuilder struct {
 	crd *cosmosv1.CosmosFullNode
 	pod *corev1.Pod
+	err error
 }
 
 // NewPodBuilder returns a valid PodBuilder.
@@ -185,6 +186,12 @@ func podReadinessProbes(crd *cosmosv1.CosmosFullNode) []*corev1.Probe {
 
 // Build assigns the CosmosFullNode crd as the owner and returns a fully constructed pod.
 func (b PodBuilder) Build() (*corev1.Pod, error) {
+	if b.err != nil {
+		return nil, b.err
+	}
+	if err := ValidateSnapshotConfig(b.crd.Spec.ChainSpec); err != nil {
+		return nil, err
+	}
 	pod := b.pod.DeepCopy()
 
 	if err := kube.ApplyStrategicMergePatch(pod, podPatch(b.crd)); err != nil {
@@ -257,13 +264,21 @@ const (
 // WithOrdinal updates adds name and other metadata to the pod using "ordinal" which is the pod's
 // ordered sequence. Pods have deterministic, consistent names similar to a StatefulSet instead of generated names.
 func (b PodBuilder) WithOrdinal(ordinal int32) PodBuilder {
+	if b.err != nil {
+		return b
+	}
 	pod := b.pod.DeepCopy()
 	name := instanceName(b.crd, ordinal)
 
 	pod.Labels[kube.InstanceLabel] = name
 
 	pod.Name = name
-	pod.Spec.InitContainers = initContainers(b.crd, name)
+	initContainers, err := initContainers(b.crd, name)
+	if err != nil {
+		b.err = err
+		return b
+	}
+	pod.Spec.InitContainers = initContainers
 
 	pod.Spec.Hostname = pod.Name
 	pod.Spec.Subdomain = b.crd.Name
@@ -587,7 +602,10 @@ func resolveOperatorImage(crd *cosmosv1.CosmosFullNode) string {
 	return repo + ":" + version.DockerTag()
 }
 
-func initContainers(crd *cosmosv1.CosmosFullNode, moniker string) []corev1.Container {
+func initContainers(crd *cosmosv1.CosmosFullNode, moniker string) ([]corev1.Container, error) {
+	if err := ValidateSnapshotConfig(crd.Spec.ChainSpec); err != nil {
+		return nil, err
+	}
 	tpl := crd.Spec.PodTemplate
 	binary := crd.Spec.ChainSpec.Binary
 	genesisCmd, genesisArgs := DownloadGenesisCommand(crd.Spec.ChainSpec)
@@ -693,7 +711,10 @@ fi
 	}
 
 	if willRestoreFromSnapshot(crd) {
-		cmd, args := DownloadSnapshotCommand(crd.Spec.ChainSpec)
+		cmd, args, err := DownloadSnapshotCommand(crd.Spec.ChainSpec)
+		if err != nil {
+			return nil, err
+		}
 		restore := corev1.Container{
 			Name:            "snapshot-restore",
 			Image:           resolveInfraToolImage(crd),
@@ -752,7 +773,7 @@ fi
 		SecurityContext: &corev1.SecurityContext{},
 	})
 
-	return required
+	return required, nil
 }
 
 func startCmdAndArgs(crd *cosmosv1.CosmosFullNode) (string, []string) {

@@ -80,6 +80,14 @@ spec:
         # Optional. Empty keeps tenant snapshot restore disabled.
         - name: TENANT_SNAPSHOT_URL_PREFIXES
           value: ""
+        # Optional local, digest-verified cache prefixes. The canonical public
+        # snapshot URL remains the final fallback.
+        - name: TENANT_SNAPSHOT_MIRROR_URL_PREFIXES
+          value: ""
+        # Optional emergency escape hatch. Leave false so a cache outage cannot
+        # silently recreate public-origin and cross-zone fanout.
+        - name: TENANT_ALLOW_SNAPSHOT_ORIGIN_FALLBACK
+          value: "false"
         # Optional exact-origin allowlist for two CometBFT state-sync RPC
         # servers. Empty keeps tenant state-sync TOML disabled.
         - name: TENANT_STATE_SYNC_RPC_ORIGINS
