@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"strconv"
 
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
 )
@@ -35,6 +36,8 @@ func DownloadSnapshotCommand(cfg cosmosv1.ChainSpec) (string, []string) {
 		args = append(args, fmt.Sprintf(snapshotScriptWrapper, scriptDownloadSnapshot), "-s", *cfg.SnapshotURL)
 		if cfg.SnapshotSHA256 != nil {
 			args = append(args, *cfg.SnapshotSHA256)
+			args = append(args, strconv.FormatBool(cfg.SnapshotMirrorFallbackToOrigin))
+			args = append(args, cfg.SnapshotMirrorURLs...)
 		}
 	default:
 		panic(errors.New("attempted to restore from a snapshot but snapshots are not configured"))

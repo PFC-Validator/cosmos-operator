@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
@@ -55,10 +56,28 @@ fi`
 
 		cmd, args := DownloadSnapshotCommand(cfg)
 		require.Equal(t, "sh", cmd)
-		require.Len(t, args, 5)
-		require.Contains(t, args[1], `sha256sum "$SNAPSHOT_ARCHIVE"`)
+		require.Len(t, args, 6)
+		require.Contains(t, args[1], `sha256sum "$SNAPSHOT_PARTIAL"`)
 		require.Equal(t, testURL, args[3])
 		require.Equal(t, snapshotSHA, args[4])
+		require.Equal(t, "false", args[5])
+	})
+
+	t.Run("snapshot url with verified mirrors", func(t *testing.T) {
+		const snapshotSHA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		mirrors := []string{"http://cache-a/sha256/fixture.tar.gz", "http://cache-b/sha256/fixture.tar.gz"}
+		cfg := cosmosv1.ChainSpec{
+			SnapshotURL:        ptr(testURL),
+			SnapshotSHA256:     ptr(snapshotSHA),
+			SnapshotMirrorURLs: mirrors,
+		}
+
+		_, args := DownloadSnapshotCommand(cfg)
+		require.Equal(t, []string{"-s", testURL, snapshotSHA, "false", mirrors[0], mirrors[1]}, args[2:])
+
+		cfg.SnapshotMirrorFallbackToOrigin = true
+		_, args = DownloadSnapshotCommand(cfg)
+		require.Equal(t, "true", args[5])
 	})
 
 	t.Run("snapshot script", func(t *testing.T) {
@@ -130,4 +149,52 @@ func TestVerifiedSnapshotRestore(t *testing.T) {
 		_, runErr := run(t, strings.Repeat("0", 64))
 		require.Error(t, runErr)
 	})
+}
+
+func TestVerifiedSnapshotMirrorFailurePolicy(t *testing.T) {
+	var archive bytes.Buffer
+	gz := gzip.NewWriter(&archive)
+	tw := tar.NewWriter(gz)
+	payload := []byte("canonical database")
+	require.NoError(t, tw.WriteHeader(&tar.Header{Name: "data/application.db/fixture", Mode: 0o600, Size: int64(len(payload))}))
+	_, err := tw.Write(payload)
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	require.NoError(t, gz.Close())
+	digest := sha256.Sum256(archive.Bytes())
+	wantDigest := hex.EncodeToString(digest[:])
+
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("corrupt mirror"))
+	}))
+	defer mirror.Close()
+	var originRequests atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		originRequests.Add(1)
+		_, _ = w.Write(archive.Bytes())
+	}))
+	defer origin.Close()
+
+	run := func(t *testing.T, fallback bool) error {
+		t.Helper()
+		home := t.TempDir()
+		dataDir := filepath.Join(home, "data")
+		require.NoError(t, os.MkdirAll(dataDir, 0o700))
+		originURL := origin.URL + "/snapshot.tar.gz"
+		cfg := cosmosv1.ChainSpec{
+			SnapshotURL:                    &originURL,
+			SnapshotSHA256:                 &wantDigest,
+			SnapshotMirrorURLs:             []string{mirror.URL + "/snapshot.tar.gz"},
+			SnapshotMirrorFallbackToOrigin: fallback,
+		}
+		cmdName, args := DownloadSnapshotCommand(cfg)
+		cmd := exec.CommandContext(t.Context(), cmdName, args...)
+		cmd.Env = append(os.Environ(), "HOME="+home, "CHAIN_HOME="+home, "DATA_DIR="+dataDir)
+		return cmd.Run()
+	}
+
+	require.Error(t, run(t, false))
+	require.Zero(t, originRequests.Load(), "fail-closed restore must not contact canonical origin")
+	require.NoError(t, run(t, true))
+	require.Equal(t, int32(1), originRequests.Load())
 }

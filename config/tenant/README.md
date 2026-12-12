@@ -27,6 +27,8 @@ version-check containers that hold the projected API token run that exact digest
 | `TENANT_FLUX_KUSTOMIZATION_NAMESPACE` | Exact Flux Kustomization namespace permitted in the CR inventory label |
 | `TENANT_GENESIS_URL_PREFIXES` | Comma-separated platform-approved URL prefixes for tenant-selected genesis objects |
 | `TENANT_SNAPSHOT_URL_PREFIXES` | Optional comma-separated platform-approved URL prefixes for tenant-selected snapshot archives; empty disables snapshot restore |
+| `TENANT_SNAPSHOT_MIRROR_URL_PREFIXES` | Optional comma-separated platform-approved URL prefixes for verified local snapshot mirrors; empty forbids mirrors |
+| `TENANT_ALLOW_SNAPSHOT_ORIGIN_FALLBACK` | Optional `true` permits an explicit mirror-to-origin fallback; omitted or `false` keeps cached restores fail-closed |
 | `TENANT_STATE_SYNC_RPC_ORIGINS` | Optional comma-separated exact HTTP(S) origins for two tenant-selected CometBFT state-sync RPC servers; empty disables state-sync TOML |
 | `TENANT_ALLOWED_IMAGE_REPOSITORIES` | Comma-separated exact registry/repository paths; every selected image still requires `@sha256:` |
 | `TENANT_MAX_STORAGE` | Maximum working PVC request |
@@ -84,6 +86,15 @@ uses the chain container’s CPU request and limit from `spec.podTemplate.resour
 checksum verification and extraction. Leave the flag disabled during an existing restore rollout
 so an operator upgrade does not change that Pod template. Namespace defaults apply to its memory
 and ephemeral storage.
+
+`snapshotMirrorURLs` may name platform cache objects below
+`TENANT_SNAPSHOT_MIRROR_URL_PREFIXES`. The canonical public `snapshotURL` remains the provenance
+record, but a restore with mirrors fails closed by default if none produces the pinned digest. An
+operator can set both `TENANT_ALLOW_SNAPSHOT_ORIGIN_FALLBACK=true` and
+`snapshotMirrorFallbackToOrigin: true` for an explicit emergency fallback. Mirrors are always
+verified before extraction, so an unavailable, stale or corrupt cache cannot change restored
+state. Keep mirror object names content-addressed and independent of the target network so, for
+example, one verified Pledge-2 archive can later bootstrap Pledge-3.
 
 The runtime ServiceAccount does not auto-mount its token. The operator projects a short-lived token
 only into its own version-check init/sidecar containers; the chain binary receives no Kubernetes

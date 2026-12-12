@@ -588,6 +588,20 @@ type ChainSpec struct {
 	// +optional
 	SnapshotSHA256 *string `json:"snapshotSHA256"`
 
+	// Optional verified mirrors of SnapshotURL, tried in order before the
+	// canonical URL. Mirrors must contain identical archive bytes and require
+	// SnapshotSHA256 so a stale or poisoned cache cannot be extracted.
+	// Tenant mode additionally restricts mirrors to platform-approved prefixes.
+	// +kubebuilder:validation:MaxItems:=8
+	// +optional
+	SnapshotMirrorURLs []string `json:"snapshotMirrorURLs,omitempty"`
+
+	// Permit falling back to the canonical SnapshotURL after all mirrors fail.
+	// The default is fail-closed to avoid unexpectedly recreating origin and
+	// cross-zone fanout during a cache outage.
+	// +optional
+	SnapshotMirrorFallbackToOrigin bool `json:"snapshotMirrorFallbackToOrigin,omitempty"`
+
 	// Specify shell (sh) script commands to properly download and process a snapshot archive.
 	// Prefer SnapshotURL if possible.
 	// The available shell commands are from docker image ghcr.io/pfc-validator/infra-toolkit, including wget and curl.
