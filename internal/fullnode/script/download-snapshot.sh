@@ -10,7 +10,10 @@ shift 3 || true
 SNAPSHOT_ARCHIVE=""
 
 download() {
-  wget -c --max-redirect=0 "$@"
+  # Bound every source attempt so a blackholed cache cannot hold the restore
+  # forever. GNU wget applies read-timeout to each stalled read and tries each
+  # URL at most three times before the next mirror is considered.
+  wget -c --max-redirect=0 --connect-timeout=15 --read-timeout=60 --tries=3 "$@"
 }
 
 echo "Downloading snapshot archive $SNAPSHOT_URL to $CHAIN_HOME..."

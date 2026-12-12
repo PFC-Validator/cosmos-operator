@@ -479,6 +479,8 @@ type RolloutStrategy struct {
 	MaxUnavailable *intstr.IntOrString `json:"maxUnavailable"`
 }
 
+// +kubebuilder:validation:XValidation:rule="!has(self.snapshotMirrorURLs) || size(self.snapshotMirrorURLs) == 0 || (has(self.snapshotURL) && has(self.snapshotSHA256))",message="snapshotMirrorURLs require snapshotURL and snapshotSHA256"
+// +kubebuilder:validation:XValidation:rule="!has(self.snapshotMirrorFallbackToOrigin) || !self.snapshotMirrorFallbackToOrigin || (has(self.snapshotMirrorURLs) && size(self.snapshotMirrorURLs) > 0)",message="snapshotMirrorFallbackToOrigin requires snapshotMirrorURLs"
 type ChainSpec struct {
 	// Genesis file chain-id.
 	// +kubebuilder:validation:MinLength:=1
@@ -588,9 +590,11 @@ type ChainSpec struct {
 	// +optional
 	SnapshotSHA256 *string `json:"snapshotSHA256"`
 
-	// Optional verified mirrors of SnapshotURL, tried in order before the
-	// canonical URL. Mirrors must contain identical archive bytes and require
-	// SnapshotSHA256 so a stale or poisoned cache cannot be extracted.
+	// Optional verified mirrors of SnapshotURL, tried in order instead of the
+	// canonical URL. The canonical URL is tried only when
+	// SnapshotMirrorFallbackToOrigin is explicitly enabled. Mirrors must contain
+	// identical archive bytes and require SnapshotSHA256 so a stale or poisoned
+	// cache cannot be extracted.
 	// Tenant mode additionally restricts mirrors to platform-approved prefixes.
 	// +kubebuilder:validation:MaxItems:=8
 	// +optional

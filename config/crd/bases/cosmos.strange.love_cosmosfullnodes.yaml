@@ -5580,9 +5580,11 @@ spec:
                                         type: boolean
                                     snapshotMirrorURLs:
                                         description: |-
-                                            Optional verified mirrors of SnapshotURL, tried in order before the
-                                            canonical URL. Mirrors must contain identical archive bytes and require
-                                            SnapshotSHA256 so a stale or poisoned cache cannot be extracted.
+                                            Optional verified mirrors of SnapshotURL, tried in order instead of the
+                                            canonical URL. The canonical URL is tried only when
+                                            SnapshotMirrorFallbackToOrigin is explicitly enabled. Mirrors must contain
+                                            identical archive bytes and require SnapshotSHA256 so a stale or poisoned
+                                            cache cannot be extracted.
                                             Tenant mode additionally restricts mirrors to platform-approved prefixes.
                                         items:
                                             type: string
@@ -5665,6 +5667,11 @@ spec:
                                     - chainID
                                     - network
                                 type: object
+                                x-kubernetes-validations:
+                                    - message: snapshotMirrorURLs require snapshotURL and snapshotSHA256
+                                      rule: '!has(self.snapshotMirrorURLs) || size(self.snapshotMirrorURLs) == 0 || (has(self.snapshotURL) && has(self.snapshotSHA256))'
+                                    - message: snapshotMirrorFallbackToOrigin requires snapshotMirrorURLs
+                                      rule: '!has(self.snapshotMirrorFallbackToOrigin) || !self.snapshotMirrorFallbackToOrigin || (has(self.snapshotMirrorURLs) && size(self.snapshotMirrorURLs) > 0)'
                             injectedImages:
                                 description: |-
                                     InjectedImages overrides the images the operator injects into this CosmosFullNode's
