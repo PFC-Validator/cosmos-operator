@@ -143,6 +143,31 @@ func (pc PodControl) Reconcile(
 	if err != nil {
 		return false, kube.UnrecoverableError(fmt.Errorf("build pods: %w", err))
 	}
+	// A kubelet eviction leaves a terminal Pod with the right revision. The
+	// ordinary spec diff cannot see it and an RPC readiness gate cannot pass.
+	// Retire one failed instance, then let the regular create path restore it
+	// on the next observation. Never act on a stale owner or a replacement.
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.Status.Phase != corev1.PodFailed || pod.Status.Reason != "Evicted" ||
+			pod.DeletionTimestamp != nil {
+			continue
+		}
+		if pod.UID == "" || crd.UID == "" || !metav1.IsControlledBy(pod, crd) {
+			return true, kube.TransientError(fmt.Errorf("cannot verify ownership of evicted pod %q", pod.Name))
+		}
+		reporter.Info("Recovering evicted pod", "name", pod.Name, "uid", pod.UID)
+		pre := client.Preconditions{UID: &pod.UID}
+		if err := pc.client.Delete(ctx, pod, pre); client.IgnoreNotFound(err) != nil {
+			return true, kube.TransientError(fmt.Errorf("remove evicted pod %q: %w", pod.Name, err))
+		}
+		delete(syncInfo, pod.Name)
+		if pc.cacheInvalidator != nil {
+			pc.cacheInvalidator.Invalidate(client.ObjectKeyFromObject(crd), []string{pod.Name})
+		}
+		return true, nil
+	}
+
 	diffed := diff.New(ptrSlice(pods.Items), wantPods)
 
 	// Group additional pods by their main pod (replica)
