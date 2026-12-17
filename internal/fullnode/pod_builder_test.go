@@ -346,7 +346,7 @@ func TestPodBuilder(t *testing.T) {
 		chainData := filepath.Join(home, "chain-data")
 		require.NoError(t, os.WriteFile(chainData, nil, 0o600))
 
-		cmd := exec.Command(freshCont.Command[0], freshCont.Args...)
+		cmd := exec.CommandContext(t.Context(), freshCont.Command[0], freshCont.Args...)
 		cmd.Env = append(os.Environ(), "HOME="+home)
 		output, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", output)
