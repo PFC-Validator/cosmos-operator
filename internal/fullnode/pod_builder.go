@@ -618,10 +618,11 @@ func initContainers(crd *cosmosv1.CosmosFullNode, moniker string) ([]corev1.Cont
 	}
 	required := []corev1.Container{
 		{
-			Name:            "clean-init",
-			Image:           resolveInfraToolImage(crd),
-			Command:         []string{"sh"},
-			Args:            []string{"-c", `rm -rf "$HOME/.tmp/*"`},
+			Name:    "clean-init",
+			Image:   resolveInfraToolImage(crd),
+			Command: []string{"sh"},
+			Args: []string{"-c", `scratch="${HOME:?}/.tmp"
+rm -rf -- "$scratch"/* "$scratch"/.[!.]* "$scratch"/..?*`},
 			Env:             env,
 			ImagePullPolicy: tpl.ImagePullPolicy,
 			WorkingDir:      workDir,
