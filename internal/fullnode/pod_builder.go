@@ -587,6 +587,11 @@ func resolveOperatorImage(crd *cosmosv1.CosmosFullNode) string {
 	return repo + ":" + version.DockerTag()
 }
 
+// Discard only the contents of the temporary init mount, including dotfiles.
+const scratchCleanup = `scratch="${HOME:?}/.tmp"
+[ -d "$scratch" ] && [ ! -L "$scratch" ] || exit 1
+rm -rf -- "$scratch"/* "$scratch"/.[!.]* "$scratch"/..?*`
+
 func initContainers(crd *cosmosv1.CosmosFullNode, moniker string) []corev1.Container {
 	tpl := crd.Spec.PodTemplate
 	binary := crd.Spec.ChainSpec.Binary
@@ -603,7 +608,7 @@ func initContainers(crd *cosmosv1.CosmosFullNode, moniker string) []corev1.Conta
 			Name:            "clean-init",
 			Image:           resolveInfraToolImage(crd),
 			Command:         []string{"sh"},
-			Args:            []string{"-c", `rm -rf "$HOME/.tmp/*"`},
+			Args:            []string{"-c", scratchCleanup},
 			Env:             env,
 			ImagePullPolicy: tpl.ImagePullPolicy,
 			WorkingDir:      workDir,
