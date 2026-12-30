@@ -1,6 +1,9 @@
 package fullnode
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -333,7 +336,28 @@ func TestPodBuilder(t *testing.T) {
 		}
 
 		freshCont := pod.Spec.InitContainers[0]
-		require.Contains(t, freshCont.Args[1], `rm -rf "$HOME/.tmp/*"`)
+		require.Equal(t, "clean-init", freshCont.Name)
+		home := t.TempDir()
+		scratch := filepath.Join(home, ".tmp")
+		require.NoError(t, os.MkdirAll(filepath.Join(scratch, "config"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(scratch, "config", "genesis.json"), nil, 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(scratch, ".stale"), nil, 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(scratch, "..stale"), nil, 0o600))
+		chainData := filepath.Join(home, "chain-data")
+		require.NoError(t, os.WriteFile(chainData, nil, 0o600))
+
+		cmd := exec.CommandContext(t.Context(), freshCont.Command[0], freshCont.Args...)
+		cmd.Env = append(os.Environ(), "HOME="+home)
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		contents, err := os.ReadDir(scratch)
+		require.NoError(t, err)
+		require.Empty(t, contents)
+		require.FileExists(t, chainData)
+		// A second pass must tolerate an already empty scratch mount.
+		again := exec.CommandContext(t.Context(), freshCont.Command[0], freshCont.Args...)
+		again.Env = cmd.Env
+		require.NoError(t, again.Run())
 
 		initCont := pod.Spec.InitContainers[1]
 		require.Contains(t, initCont.Args[1], `osmosisd init --chain-id osmosis-123 osmosis-6 --home "$CHAIN_HOME"`)

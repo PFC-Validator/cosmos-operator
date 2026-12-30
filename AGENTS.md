@@ -80,3 +80,11 @@ Branch `codex/cosmos-operator-v0.25.1-manifest` (safety copy: `backup-bryanlabs-
 ## Keep current
 When you change CRDs, controllers, the fork's port/image customizations, or the build, update this
 file in the same change.
+
+## Reboot recovery
+
+The generated clean-init script clears only the temporary init directory.
+During this backport the controller recognizes the exact prior template revision
+so upgrading the manager does not roll healthy nodes. A legacy pod with repeated
+chain-init failures after a reboot can be replaced with UID and resource-version
+preconditions. The chain PVC stays attached to the full node resource.
