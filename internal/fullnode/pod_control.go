@@ -143,6 +143,9 @@ func (pc PodControl) Reconcile(
 	if err != nil {
 		return false, kube.UnrecoverableError(fmt.Errorf("build pods: %w", err))
 	}
+	if handled, replayErr := pc.reconcileInitReplay(ctx, reporter, crd, pods.Items, wantPods, syncInfo); handled {
+		return true, replayErr
+	}
 	diffed := diff.New(ptrSlice(pods.Items), wantPods)
 
 	// Group additional pods by their main pod (replica)
