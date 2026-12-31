@@ -23,6 +23,7 @@ func TestHoldUpdates(t *testing.T) {
 		{"chain image change still rolls", "true", "new-image", 1, 0, 2, false},
 		{"companion waits for upgrade delay", "true", "new-image", 1, 60, 0, true},
 		{"companion follows rollout budget", "true", "new-image", 2, 0, 2, true},
+		{"upgrade delay also holds companions without annotation", "false", "new-image", 1, 60, 0, true},
 		{"false does not hold", "false", "image", 1, 0, 2, false},
 		{"malformed does not hold", "yes please", "image", 1, 0, 2, false},
 	} {
