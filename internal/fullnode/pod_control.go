@@ -226,7 +226,9 @@ func (pc PodControl) Reconcile(
 		pending := len(diffedUpdates)
 		diffedUpdates = chainImageUpdates(pods.Items, diffedUpdates)
 		if held := pending - len(diffedUpdates); held > 0 {
-			reporter.Debug("Holding pod updates", "count", held)
+			// Info, not Debug: a held rollout is a deliberate drift from the spec and the only
+			// signal an operator has that template changes are waiting on the annotation.
+			reporter.Info("Holding pod updates", "count", held, "annotation", holdUpdatesAnnotation)
 		}
 	}
 	if len(diffedUpdates) > 0 {

@@ -40,6 +40,9 @@ func chainImageUpdates(existing []corev1.Pod, updates []*corev1.Pod) []*corev1.P
 		if _, isAdditional := update.Labels[kube.BelongsToLabel]; isAdditional {
 			continue
 		}
+		if len(update.Spec.Containers) == 0 {
+			continue
+		}
 		if images[update.Name] != update.Spec.Containers[0].Image {
 			upgrading[update.Name] = true
 		}
