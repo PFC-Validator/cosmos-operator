@@ -423,8 +423,8 @@ const (
 	tmpDir               = workDir + "/.tmp"
 	tmpConfigDir         = workDir + "/.config"
 	nodeKeyDir           = workDir + "/.node-key"
-	infraToolImage       = "ghcr.io/pfc-validator/infra-toolkit:v0.2.2"
-	tenantInfraToolImage = "ghcr.io/pfc-validator/infra-toolkit:v0.2.2@sha256:9ab4c2ad938527d4c10a08bd7e12aa1ac9903431425373560f2840f90ab93da0"
+	infraToolImage       = "ghcr.io/pfc-validator/infra-toolkit:v0.2.4"
+	tenantInfraToolImage = infraToolImage + "@sha256:654f35cd782c086569008dbf163a0cf68a56ffc64c2b8716dd3222eea7623822"
 
 	// Necessary for statesync
 	systemTmpDir = "/tmp"
