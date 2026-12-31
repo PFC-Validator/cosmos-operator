@@ -1,0 +1,86 @@
+name: Publish scanned image
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-scan-and-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Extract metadata (tags, labels) for Docker
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=tag
+            type=ref,event=branch
+
+      # Scan the same archive we load for publication. PFC ships only linux/amd64.
+      - name: Build amd64 archive
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          file: Dockerfile
+          push: false
+          outputs: type=docker,dest=${{ runner.temp }}/image-amd64.tar
+          tags: local/cosmos-operator:amd64
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ steps.meta.outputs.version }}
+
+      - name: Scan the image before publishing
+        env:
+          TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/trivy-cache"
+          trivy() {
+            docker run --rm \
+              -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
+              -v "$RUNNER_TEMP/image-amd64.tar:/image.tar:ro" \
+              "$TRIVY_IMAGE" "$@"
+          }
+          for i in 1 2 3; do
+            trivy image --download-db-only && break
+            [ "$i" -lt 3 ] || exit 1
+            echo "Retrying the vulnerability DB download in 60 seconds..."
+            sleep 60
+          done
+          trivy image --input /image.tar --skip-db-update --exit-code 0 --severity HIGH --ignore-unfixed
+          trivy image --input /image.tar --skip-db-update --exit-code 1 --severity CRITICAL --ignore-unfixed
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the scanned image
+        env:
+          RELEASE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          docker load --input "$RUNNER_TEMP/image-amd64.tar"
+          while IFS= read -r tag; do
+            docker tag local/cosmos-operator:amd64 "${tag:?missing release tag}"
+            docker push "$tag"
+          done <<< "$RELEASE_TAGS"
