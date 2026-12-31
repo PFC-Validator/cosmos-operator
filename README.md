@@ -84,6 +84,15 @@ Additionally, CosmosFullNode gives you more control over individual pod and pvc 
 - CosmosFullNode: The controller requires [heighliner](https://github.com/strangelove-ventures/heighliner) images. If you build your own image, you will need a shell `sh` and set the uid:gid to 1025:1025. If running as a validator sentry, you need `sleep` as well.
 - CosmosFullNode: May not work for all Cosmos chains. (Some chains diverge from common conventions.) Strangelove has yet to encounter a Cosmos chain that does not work with this operator.
 
+## Publishing the PFC operator
+
+Branch and tag pushes run the Release workflow. For Manual Release, select the branch or tag
+as the workflow ref. Both paths test that commit with Go and envtest, then build a Linux amd64
+image and scan it before login to GHCR. Trivy reports fixable high vulnerabilities and blocks
+publication on fixable critical vulnerabilities or scanner errors. If the gate passes, the
+workflow loads the scanned archive and pushes its tags without rebuilding. The default branch
+also updates `latest`.
+
 # Contributing
 
 See the [contributing guide](./CONTRIBUTING.md).

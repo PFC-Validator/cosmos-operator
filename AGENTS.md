@@ -81,6 +81,9 @@ Branch `codex/cosmos-operator-v0.25.1-manifest` (safety copy: `backup-bryanlabs-
   CI reads the Go version from `go.mod`.
 - Image `ghcr.io/bryanlabs/cosmos-operator`. Build amd64 with `--builder worker1`
   (the shared BuildKit on worker-1; see the `image-build` skill).
+- Both PFC release workflows run Go tests and envtest before calling
+  `.github/workflows/publish-image.yaml`. Scan the local linux/amd64 archive with pinned Trivy
+  before logging into GHCR. Fixable critical findings and scan failures block publication.
 - Make targets: `make manifests generate test build`, `make docker-build` / `docker-push`,
   `make deploy IMG=...`, `make deploy-prerelease`.
 
