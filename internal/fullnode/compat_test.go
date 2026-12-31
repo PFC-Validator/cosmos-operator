@@ -36,6 +36,22 @@ func TestSplitRollout(t *testing.T) {
 	require.Equal(t, "legacy:v1", *c.Spec.InjectedImages.Operator)
 	require.Equal(t, legacy[0].Object(), canary[0].Object())
 	require.Equal(t, role, BuildRoles(&c)[0].Object())
+	// On larger fleets, add one exact name at a time, keeping the first canary stable.
+	c.Spec.Replicas = 3
+	c.Annotations[compat.Canary] = "osmosis-1,osmosis-2"
+	pair, err := BuildPods(&c, nil)
+	require.NoError(t, err)
+	require.Equal(t, legacy[0].Object(), pair[0].Object())
+	require.Equal(t, canary[1].Object(), pair[1].Object())
+	require.Len(t, pair[2].Object().Spec.Containers, 4)
+	require.Equal(t, role, BuildRoles(&c)[0].Object())
+	c.Annotations[compat.Canary] = "osmosis-10,*,osmosis-2"
+	exact, err := BuildPods(&c, nil)
+	require.NoError(t, err)
+	require.Equal(t, legacy[0].Object(), exact[0].Object())
+	require.Equal(t, legacy[1].Object(), exact[1].Object())
+	require.Equal(t, pair[2].Object(), exact[2].Object())
+	c.Spec.Replicas = 2
 	delete(c.Annotations, compat.Canary)
 	c.Spec.InjectedImages.Operator = &image
 	all, err := BuildPods(&c, nil)

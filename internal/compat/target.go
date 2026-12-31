@@ -27,10 +27,10 @@ func Split(crd *cosmosv1.CosmosFullNode) bool {
 		*images.Operator == os.Getenv("SPLIT_HELPER_IMAGE")
 }
 
-// ForPod lets a single replica trial the configured image before changing the fleet pin.
+// ForPod lets named replicas trial the configured image before changing the fleet pin.
 // Derive a copy for Pod construction only. Other replicas retain the original template.
 func ForPod(crd *cosmosv1.CosmosFullNode, name string) *cosmosv1.CosmosFullNode {
-	if name == "" || crd.Annotations[Canary] != name || !Target(crd.Namespace, crd.Name) ||
+	if name == "" || !slices.Contains(strings.Split(crd.Annotations[Canary], ","), name) || !Target(crd.Namespace, crd.Name) ||
 		crd.Spec.InjectedImages == nil || crd.Spec.InjectedImages.Operator == nil || Split(crd) {
 		return crd
 	}
