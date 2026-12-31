@@ -52,6 +52,9 @@ storage auto-scaling, and self-healing.
 Branch `codex/cosmos-operator-v0.25.1-manifest` (safety copy: `backup-bryanlabs-customizations`):
 - **Module renamed** `strangelove-ventures/cosmos-operator` to `bryanlabs/cosmos-operator` (hard
   fork; all imports use the bryanlabs path, do not mix upstream paths).
+- **Upgrade-aware readiness** is opt-in via `cosmos.bryanlabs.net/max-block-age` outside tenant mode.
+  Keep the upgrade delay before batch replacement and always publish unready P2P endpoints.
+  See [upgrade-aware readiness](docs/upgrade-readiness.md).
 - **Dynamic P2P/RPC ports** driven by `CometConfig.P2PPort()/RPCPort()` from the CR spec instead of
   hardcoded constants (lets non-standard chains like Thornode use 27147/27146).
 - **Init images** default to `ghcr.io/bryanlabs/infra-toolkit` (not the strangelove one). See the

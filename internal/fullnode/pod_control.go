@@ -247,6 +247,7 @@ func (pc PodControl) Reconcile(
 		}
 
 		totalMainPodsToUpdate := len(mainPodsToUpdate)
+		replaceHalted := maxBlockAge(crd) > 0
 
 		// Process main pods and track sync status
 		for _, existing := range pods.Items {
@@ -276,7 +277,14 @@ func (pc PodControl) Reconcile(
 					if existing.Spec.Containers[0].Image != update.Spec.Containers[0].Image {
 						// Version upgrade pending: honor any configured upgrade delay
 						// before this pod may be deleted on either path below.
-						ready, _, rerr := pc.upgradeDelayReady(ctx, reporter, crd, &existing, heightOf(syncInfo, podName), time.Now())
+						halted := replaceHalted && haltedForUpgrade(crd, &existing)
+						height := heightOf(syncInfo, podName)
+						if halted {
+							// Use the same persisted height that selected the new image.
+							// RPC may already be down or still report a pre-upgrade height.
+							height = ptr(crd.Status.Height[podName])
+						}
+						ready, _, rerr := pc.upgradeDelayReady(ctx, reporter, crd, &existing, height, time.Now())
 						if rerr != nil {
 							return true, rerr
 						}
@@ -284,17 +292,19 @@ func (pc PodControl) Reconcile(
 							break // hold this pod; other pods may still proceed.
 						}
 						// awaiting version upgrade
-						if !rpcReachable {
+						if !rpcReachable || halted {
 							updatedPods++
-							fmt.Printf("Deleting unreachable main pod for version upgrade, name: %s\n", podName) // TODO: remove
+							reporter.Info("Replacing pod for version upgrade", "name", podName, "rpcReachable", rpcReachable, "halted", halted)
 
 							// Delete the main pod
 							if err := pc.client.Delete(ctx, update, client.PropagationPolicy(metav1.DeletePropagationForeground)); client.IgnoreNotFound(err) != nil {
 								return true, kube.TransientError(fmt.Errorf("upgrade pod version %q: %w", podName, err))
 							}
 
-							syncInfo[podName].InSync = nil
-							syncInfo[podName].Error = ptr("version upgrade in progress")
+							if status := syncInfo[podName]; status != nil {
+								status.InSync = nil
+								status.Error = ptr("version upgrade in progress")
+							}
 							invalidateCache = append(invalidateCache, podName)
 
 							// Delete all associated additional pods
