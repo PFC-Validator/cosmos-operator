@@ -43,6 +43,9 @@ func healthCheckCmd(crd *cosmosv1.CosmosFullNode) []string {
 // haltedForUpgrade reports whether the pod runs a chain image from an earlier entry in spec.chain.versions than its
 // height calls for. Such a node has stopped at the upgrade height and can neither serve current state nor advance
 // until it restarts on the new image, so holding it back under maxUnavailable only lengthens the outage.
+//
+// status.height is recorded as latest_block_height + 1 by the controller (the block entering consensus). A node
+// halted at upgrade height H has committed H-1, so only the +1 makes height >= H select the new entry here.
 func haltedForUpgrade(crd *cosmosv1.CosmosFullNode, pod *corev1.Pod) bool {
 	versions := crd.Spec.ChainSpec.Versions
 	if len(versions) == 0 || len(pod.Spec.Containers) == 0 {
