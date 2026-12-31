@@ -503,8 +503,11 @@ func (p Policy) Validate(crd *cosmosv1.CosmosFullNode) error {
 	reject(crd.Spec.Type != cosmosv1.FullNode, "spec.type must be FullNode")
 	reject(crd.Spec.RetentionPolicy == nil || *crd.Spec.RetentionPolicy != cosmosv1.RetentionPolicyRetain,
 		"spec.volumeRetentionPolicy must be Retain")
-	reject(crd.Spec.ServiceAccountName != p.ServiceAccountName,
-		fmt.Sprintf("spec.serviceAccountName must be %q", p.ServiceAccountName))
+	// Each CR has a platform-provisioned identity scoped to its own status
+	// and its replica Pods. A shared account would combine all Role grants.
+	account := p.ServiceAccountName + "-" + crd.Name
+	reject(crd.Spec.ServiceAccountName != account,
+		fmt.Sprintf("spec.serviceAccountName must be %q", account))
 	reject(len(crd.Spec.AdditionalVersionedPods) != 0, "spec.additionalVersionedPods is forbidden")
 	reject(len(crd.Spec.InstanceOverrides) != 0, "spec.instanceOverrides is forbidden")
 	reject(crd.Spec.SelfHeal != nil, "spec.selfHeal is forbidden")

@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/bryanlabs/cosmos-operator/internal/nodehttp"
 )
 
 type ValidatorInfo struct {
@@ -89,7 +91,7 @@ type CometClient struct {
 }
 
 func NewCometClient(client *http.Client) *CometClient {
-	return &CometClient{httpDo: client.Do}
+	return &CometClient{httpDo: nodehttp.Direct(client).Do}
 }
 
 // Status finds the latest status.

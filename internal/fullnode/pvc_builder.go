@@ -103,14 +103,12 @@ func pvcResources(
 		return toVolumeResources(*reqs)
 	}
 
-	if autoScale := crd.Status.SelfHealing.PVCAutoScale; autoScale != nil {
-		if status, ok := autoScale[name]; ok {
-			requestedSize := status.RequestedSize.DeepCopy()
-			newSize := requestedSize.AsDec()
-			sizeWithPadding := resource.NewDecimalQuantity(*newSize.Mul(newSize, inf.NewDec(snapshotGrowthFactor, 2)), resource.DecimalSI)
-			if sizeWithPadding.Cmp(reqs.Requests[corev1.ResourceStorage]) > 0 {
-				reqs.Requests[corev1.ResourceStorage] = *sizeWithPadding
-			}
+	if target, ok := pendingPVCResize(crd, name, existingSize); ok {
+		if limit, set := reqs.Limits[corev1.ResourceStorage]; set && target.Cmp(limit) > 0 {
+			target = limit
+		}
+		if target.Cmp(reqs.Requests[corev1.ResourceStorage]) > 0 {
+			reqs.Requests[corev1.ResourceStorage] = target
 		}
 	}
 
@@ -119,6 +117,32 @@ func pvcResources(
 	}
 
 	return toVolumeResources(*reqs)
+}
+
+// Only accept a pending resize matching the configured next step for a bound
+// claim. Stale status cannot authorize growth after policy or capacity changes.
+func pendingPVCResize(crd *cosmosv1.CosmosFullNode, name string, current resource.Quantity) (resource.Quantity, bool) {
+	heal := crd.Spec.SelfHeal
+	if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind ||
+		heal == nil || heal.PVCAutoScale == nil || current.Sign() <= 0 {
+		return resource.Quantity{}, false
+	}
+	pending := crd.Status.SelfHealing.PVCAutoScale[name]
+	if pending == nil {
+		return resource.Quantity{}, false
+	}
+	spec := heal.PVCAutoScale
+	next, err := nextPVCCapacity(current, spec)
+	if err != nil || next.Cmp(current) <= 0 || !next.Equal(pending.RequestedSize) {
+		return resource.Quantity{}, false
+	}
+	padded := next.AsDec()
+	padded.Mul(padded, inf.NewDec(snapshotGrowthFactor, 2))
+	target := resource.NewDecimalQuantity(*padded, resource.DecimalSI)
+	if max := spec.MaxSize; !max.IsZero() && target.Cmp(max) > 0 {
+		return max.DeepCopy(), true
+	}
+	return *target, true
 }
 
 // toVolumeResources adapts the CRD's ResourceRequirements to the PVC-specific

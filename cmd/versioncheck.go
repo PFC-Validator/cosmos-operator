@@ -5,9 +5,14 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"path/filepath"
+	"strconv"
+	"syscall"
 	"time"
 
 	"cosmossdk.io/log"
@@ -26,178 +31,208 @@ import (
 
 const (
 	namespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
-
-	flagBackend           = "backend"
-	flagDaemon            = "daemon"
-	flagContinueOnFailure = "continue"
-
-	tickTime = 30 * time.Second
+	tickTime      = 30 * time.Second
 )
 
-// VersionCheckCmd gets the height of this node and updates the status of the crd.
-// It panics if the wrong image is specified for the pod for the height,
-// restarting the pod so that the correct image is used from the patched height.
-// this command is intended to be run as an init container.
+// The two commands run in separate containers. Only the reader opens the
+// chain database. Only the updater has an API projection.
 func VersionCheckCmd(scheme *runtime.Scheme) *cobra.Command {
+	var daemon bool
+	var backend string
 	cmd := &cobra.Command{
-		Use:   "versioncheck",
-		Short: "Confirm correct image used for current node height",
-		Long:  `Open the Cosmos SDK chain database, get the height, update the crd status with the height, then check the image for the height and panic if it is incorrect.`,
-		Run: func(cmd *cobra.Command, args []string) {
-			dataDir := os.Getenv("DATA_DIR")
-			backend, _ := cmd.Flags().GetString(flagBackend)
-			daemon, _ := cmd.Flags().GetBool(flagDaemon)
-			continueOnFailure, _ := cmd.Flags().GetBool(flagContinueOnFailure)
-
-			nsbz, err := os.ReadFile(namespaceFile)
-			if err != nil {
-				panic(fmt.Errorf("failed to read namespace from service account: %w", err))
-			}
-			ns := string(nsbz)
-
-			config, err := rest.InClusterConfig()
-			if err != nil {
-				panic(fmt.Errorf("failed to get in cluster config: %w", err))
-			}
-
-			clientset, err := kubernetes.NewForConfig(config)
-			if err != nil {
-				panic(fmt.Errorf("failed to create kube clientset: %w", err))
-			}
-
-			ctx := cmd.Context()
-
-			thisPod, err := clientset.CoreV1().Pods(ns).Get(ctx, os.Getenv("HOSTNAME"), metav1.GetOptions{})
-			if err != nil {
-				panic(fmt.Errorf("failed to get this pod: %w", err))
-			}
-
-			cosmosFullNodeName := thisPod.Labels["app.kubernetes.io/name"]
-
-			// Resolve the CR kind from this pod's owner reference rather than
-			// assuming CosmosFullNode: in canary mode the owner is a
-			// CanaryCosmosFullNode, and this container does not inherit the
-			// operator deployment's OPERATOR_KIND env, so the default scheme
-			// would fetch the wrong kind and panic with not-found.
-			crScheme := scheme
-			if len(thisPod.OwnerReferences) > 0 {
-				ownerKind := thisPod.OwnerReferences[0].Kind
-				if ownerKind == cosmosv1.CanaryCosmosFullNodeKind || ownerKind == cosmosv1.TenantCosmosFullNodeKind {
-					crScheme = runtime.NewScheme()
-					var schemeErr error
-					if ownerKind == cosmosv1.CanaryCosmosFullNodeKind {
-						schemeErr = cosmosv1.CanaryAddToScheme(crScheme)
-					} else {
-						schemeErr = cosmosv1.TenantAddToScheme(crScheme)
-					}
-					if schemeErr != nil {
-						panic(fmt.Errorf("failed to build %s scheme: %w", ownerKind, schemeErr))
-					}
-				}
-			}
-
-			kClient, err := client.New(config, client.Options{
-				Scheme: crScheme,
-			})
-			if err != nil {
-				panic(fmt.Errorf("failed to create kube client: %w", err))
-			}
-
-			namespacedName := types.NamespacedName{
-				Namespace: ns,
-				Name:      cosmosFullNodeName,
-			}
-
-			crd := new(cosmosv1.CosmosFullNode)
-			if err = kClient.Get(ctx, namespacedName, crd); err != nil {
-				panic(fmt.Errorf("failed to get crd: %w", err))
-			}
-
-			if len(crd.Spec.ChainSpec.Versions) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "No versions specified, skipping version check")
-				return
-			}
-
-			s, err := os.Stat(dataDir)
-			if err != nil {
-				if continueOnFailure {
-					fmt.Fprintf(cmd.OutOrStdout(), "Failed to stat %s: %s\n", dataDir, err)
-					return
-				}
-				panic(fmt.Errorf("failed to stat %s: %w", dataDir, err))
-			}
-
-			if !s.IsDir() {
-				panic(fmt.Errorf("%s is not a directory", dataDir))
-			}
-
-			if daemon {
-				ticker := time.NewTicker(tickTime)
-				defer ticker.Stop()
-				for {
-					select {
-					case <-cmd.Context().Done():
-						return
-					case <-ticker.C:
-						if err := checkVersion(cmd.Context(), nil, kClient, namespacedName, thisPod, dataDir, backend, cmd.OutOrStdout()); err != nil {
-							panic(err)
-						}
-						ticker.Reset(tickTime)
-					}
-				}
-			}
-			if err := checkVersion(cmd.Context(), crd, kClient, namespacedName, thisPod, dataDir, backend, cmd.OutOrStdout()); err != nil {
-				panic(err)
-			}
+		Use: "versioncheck", Short: "Report the next block height",
+		Args: cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return errors.New("versioncheck requires read or update")
 		},
 	}
-
-	cmd.Flags().StringP(flagBackend, "b", "goleveldb", "Database backend")
-	cmd.Flags().BoolP(flagDaemon, "d", false, "Run as daemon")
-	cmd.Flags().BoolP(flagContinueOnFailure, "c", false, "Continue on failure")
-
+	cmd.PersistentFlags().BoolVarP(&daemon, "daemon", "d", false, "Check periodically")
+	reader := &cobra.Command{Use: "read", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		return runHeightReader(cmd.Context(), os.Getenv("DATA_DIR"), backend, daemon)
+	}}
+	reader.Flags().StringVarP(&backend, "backend", "b", "goleveldb", "Database backend")
+	updater := &cobra.Command{Use: "update", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		return runHeightUpdater(cmd.Context(), scheme, daemon, cmd.OutOrStdout())
+	}}
+	cmd.AddCommand(reader, updater)
 	return cmd
 }
 
-func checkVersion(
-	ctx context.Context,
-	crd *cosmosv1.CosmosFullNode,
-	kClient client.Client,
-	namespacedName types.NamespacedName,
-	thisPod *corev1.Pod,
-	dataDir string,
-	backend string,
-	writer io.Writer,
-) error {
-	db, err := dbm.NewDB("application", getBackend(backend), dataDir)
+func heightPath(daemon bool) string {
+	if daemon {
+		return "/run/height/interval"
+	}
+	return "/run/height/initial"
+}
+
+func runHeightReader(ctx context.Context, dir, backend string, daemon bool) error {
+	if dir == "" {
+		return errors.New("missing data directory")
+	}
+	if !daemon {
+		return recordHeight(dir, backend, heightPath(false), false)
+	}
+	ticker := time.NewTicker(tickTime)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+			if err := recordHeight(dir, backend, heightPath(true), true); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func recordHeight(dir, backend, path string, daemon bool) error {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return errors.New("chain data directory unavailable")
+	}
+	db, err := dbm.NewDB("application", getBackend(backend), dir)
 	if err != nil {
-		if crd == nil {
-			fmt.Fprintf(writer, "Failed to open db: %s. The node is likely running.\n", err)
-			// This is okay, we will read it later if the node shuts down.
+		if daemon {
+			// The running node normally holds the database lock.
 			return nil
-		} else {
-			return fmt.Errorf("failed to open db: %w", err)
+		}
+		return fmt.Errorf("open application database: %w", err)
+	}
+	latest := rootmulti.NewStore(db, log.NewNopLogger(), nil).LatestVersion()
+	if err := db.Close(); err != nil {
+		return err
+	}
+	if latest < 0 || latest == math.MaxInt64 {
+		return errors.New("invalid latest block height")
+	}
+	// The private emptyDir is shared only with the updater. Publish a
+	// complete decimal value in one rename, including on init retries.
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".height-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	_, err = tmp.WriteString(strconv.FormatInt(latest+1, 10))
+	closeErr := tmp.Close()
+	if err != nil || closeErr != nil {
+		return errors.Join(err, closeErr)
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// Limit every read to the handoff volume and a single positive int64.
+// Never include handoff contents in diagnostics.
+func readHeight(path string) (uint64, os.FileInfo, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return 0, nil, err
+	}
+	defer root.Close()
+	f, err := root.OpenFile(filepath.Base(path), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return 0, nil, errors.New("invalid height file")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 20))
+	if err != nil {
+		return 0, nil, err
+	}
+	height, err := strconv.ParseUint(string(raw), 10, 63)
+	if err != nil || height == 0 || strconv.FormatUint(height, 10) != string(raw) {
+		return 0, nil, errors.New("invalid next block height")
+	}
+	return height, info, nil
+}
+
+func runHeightUpdater(ctx context.Context, scheme *runtime.Scheme, daemon bool, out io.Writer) error {
+	ns, err := os.ReadFile(namespaceFile)
+	if err != nil {
+		return err
+	}
+	config, err := rest.InClusterConfig()
+	if err != nil {
+		return err
+	}
+	clientset, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		return err
+	}
+	pod, err := clientset.CoreV1().Pods(string(ns)).Get(ctx, os.Getenv("HOSTNAME"), metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("get current pod: %w", err)
+	}
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil || owner.APIVersion != cosmosv1.GroupVersion.String() || owner.UID == "" {
+		return errors.New("missing fullnode controller")
+	}
+	switch owner.Kind {
+	case cosmosv1.CanaryCosmosFullNodeKind:
+		scheme = runtime.NewScheme()
+		err = cosmosv1.CanaryAddToScheme(scheme)
+	case cosmosv1.TenantCosmosFullNodeKind:
+		scheme = runtime.NewScheme()
+		err = cosmosv1.TenantAddToScheme(scheme)
+	case cosmosv1.CosmosFullNodeController:
+	default:
+		return errors.New("unexpected fullnode controller")
+	}
+	if err != nil {
+		return err
+	}
+	kClient, err := client.New(config, client.Options{Scheme: scheme})
+	if err != nil {
+		return err
+	}
+	var last os.FileInfo
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		height, info, err := readHeight(heightPath(daemon))
+		if err != nil {
+			if !daemon || !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		} else if last == nil || !os.SameFile(last, info) || last.ModTime() != info.ModTime() {
+			if err := applyHeight(ctx, kClient, pod, owner, height, out); err != nil {
+				return err
+			}
+			last = info
+		}
+		if !daemon {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
 		}
 	}
-	store := rootmulti.NewStore(db, log.NewNopLogger(), nil)
+}
 
-	height := store.LatestVersion() + 1
-	db.Close()
-
-	if crd == nil {
-		crd = new(cosmosv1.CosmosFullNode)
-		if err := kClient.Get(ctx, namespacedName, crd); err != nil {
-			return fmt.Errorf("failed to get crd: %w", err)
-		}
+func applyHeight(ctx context.Context, kClient client.Client, thisPod *corev1.Pod, owner *metav1.OwnerReference, height uint64, writer io.Writer) error {
+	crd := new(cosmosv1.CosmosFullNode)
+	key := types.NamespacedName{Namespace: thisPod.Namespace, Name: owner.Name}
+	if err := kClient.Get(ctx, key, crd); err != nil {
+		return fmt.Errorf("get fullnode: %w", err)
 	}
-
-	if err := patchStatusHeightIfNecessary(ctx, kClient, crd, thisPod.Name, uint64(height)); err != nil {
+	if crd.UID != owner.UID {
+		return errors.New("fullnode owner changed")
+	}
+	if len(crd.Spec.ChainSpec.Versions) == 0 {
+		return nil
+	}
+	if err := patchStatusHeightIfNecessary(ctx, kClient, crd, thisPod.Name, height); err != nil {
 		return err
 	}
 
 	var image string
 	for _, v := range crd.Spec.ChainSpec.Versions {
-		if uint64(height) < v.UpgradeHeight {
+		if height < v.UpgradeHeight {
 			break
 		}
 		image = v.Image
@@ -239,7 +274,7 @@ func patchStatusHeightIfNecessary(
 	patch.Status.Height[instanceName] = height
 
 	if err := kClient.Status().Patch(
-		ctx, patch, client.MergeFrom(crd.DeepCopy()),
+		ctx, patch, client.MergeFromWithOptions(crd.DeepCopy(), client.MergeFromWithOptimisticLock{}),
 	); err != nil {
 		return fmt.Errorf("failed to patch status: %w", err)
 	}

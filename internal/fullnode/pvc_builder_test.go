@@ -213,80 +213,6 @@ func TestBuildPVCs(t *testing.T) {
 		}
 	})
 
-	t.Run("pvc auto scale with padding", func(t *testing.T) {
-		t.Run("given auto scale size less then current size", func(t *testing.T) {
-			for _, tt := range []struct {
-				SpecQuant, AutoScaleQuant, WantQuant string
-			}{
-				{"100G", "97G", "100G"},
-			} {
-				crd := defaultCRD()
-				crd.Spec.Replicas = 1
-				crd.Spec.VolumeClaimTemplate.Resources.Requests[corev1.ResourceStorage] = resource.MustParse(tt.SpecQuant)
-
-				crd.Status.SelfHealing.PVCAutoScale = map[string]*cosmosv1.PVCAutoScaleStatus{
-					"pvc-osmosis-0": {
-						RequestedSize: resource.MustParse(tt.AutoScaleQuant),
-					},
-				}
-
-				pvcs := BuildPVCs(&crd, map[int32]*dataSource{}, nil)
-				require.Len(t, pvcs, 1, tt)
-
-				want := corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(tt.WantQuant)}
-				require.Equal(t, want.Storage().Value(), pvcs[0].Object().Spec.Resources.Requests.Storage().Value(), tt)
-			}
-		})
-
-		t.Run("given auto scale size equal to current size", func(t *testing.T) {
-			for _, tt := range []struct {
-				SpecQuant, AutoScaleQuant, WantQuant string
-			}{
-				{"102G", "100G", "102G"},
-			} {
-				crd := defaultCRD()
-				crd.Spec.Replicas = 1
-				crd.Spec.VolumeClaimTemplate.Resources.Requests[corev1.ResourceStorage] = resource.MustParse(tt.SpecQuant)
-
-				crd.Status.SelfHealing.PVCAutoScale = map[string]*cosmosv1.PVCAutoScaleStatus{
-					"pvc-osmosis-0": {
-						RequestedSize: resource.MustParse(tt.AutoScaleQuant),
-					},
-				}
-
-				pvcs := BuildPVCs(&crd, map[int32]*dataSource{}, nil)
-				require.Len(t, pvcs, 1, tt)
-
-				want := corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(tt.WantQuant)}
-				require.Equal(t, want, pvcs[0].Object().Spec.Resources.Requests, tt)
-			}
-		})
-
-		t.Run("given auto scale size greater than current size", func(t *testing.T) {
-			for _, tt := range []struct {
-				SpecQuant, AutoScaleQuant, WantQuant string
-			}{
-				{"100G", "100G", "102G"},
-			} {
-				crd := defaultCRD()
-				crd.Spec.Replicas = 1
-				crd.Spec.VolumeClaimTemplate.Resources.Requests[corev1.ResourceStorage] = resource.MustParse(tt.SpecQuant)
-
-				crd.Status.SelfHealing.PVCAutoScale = map[string]*cosmosv1.PVCAutoScaleStatus{
-					"pvc-osmosis-0": {
-						RequestedSize: resource.MustParse(tt.AutoScaleQuant),
-					},
-				}
-
-				pvcs := BuildPVCs(&crd, map[int32]*dataSource{}, nil)
-				require.Len(t, pvcs, 1, tt)
-
-				want := corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(tt.WantQuant)}
-				require.Equal(t, want.Storage().Value(), pvcs[0].Object().Spec.Resources.Requests.Storage().Value(), tt)
-			}
-		})
-	})
-
 	test.HasTypeLabel(t, func(crd cosmosv1.CosmosFullNode) []map[string]string {
 		pvcs := BuildPVCs(&crd, map[int32]*dataSource{}, nil)
 		labels := make([]map[string]string, 0)
@@ -295,4 +221,66 @@ func TestBuildPVCs(t *testing.T) {
 		}
 		return labels
 	})
+}
+
+func TestBuildPVCResizePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, capacity, increase, max, limit, requested, want string
+		tenant                                                bool
+	}{
+		{name: "self heal disabled", capacity: "100G", requested: "110G", want: "100G"},
+		{name: "autoscale disabled", capacity: "100G", increase: "off", requested: "110G", want: "100G"},
+		{name: "tenant", tenant: true, capacity: "100G", increase: "10%", requested: "110G", want: "100G"},
+		{name: "no bound claim", increase: "10G", requested: "110G", want: "100G"},
+		{name: "nil status", capacity: "100G", increase: "10%", want: "100G"},
+		{name: "stale requested increase", capacity: "100G", increase: "10%", requested: "200G", want: "100G"},
+		{name: "invalid increase", capacity: "100G", increase: "invalid", requested: "110G", want: "100G"},
+		{name: "growth with padding", capacity: "100G", increase: "10%", requested: "110G", want: "112.2G"},
+		{name: "absolute increase", capacity: "110G", increase: "10G", requested: "120G", want: "122.4G"},
+		{name: "capped growth", capacity: "100G", increase: "10%", max: "105G", requested: "105G", want: "105G"},
+		{name: "cap includes padding", capacity: "100G", increase: "10%", max: "111G", requested: "110G", want: "111G"},
+		{name: "storage limit", capacity: "100G", increase: "10%", limit: "107G", requested: "110G", want: "107G"},
+		{name: "never shrink existing capacity", capacity: "125G", increase: "10%", max: "105G", requested: "105G", want: "125G"},
+		{name: "preserve larger template", capacity: "90G", increase: "7G", requested: "97G", want: "100G"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.tenant {
+				t.Setenv("OPERATOR_KIND", cosmosv1.TenantCosmosFullNodeKind)
+			}
+			crd := defaultCRD()
+			crd.Spec.Replicas = 1
+			crd.Spec.VolumeClaimTemplate.Resources.Requests[corev1.ResourceStorage] = resource.MustParse("100G")
+			if tc.limit != "" {
+				crd.Spec.VolumeClaimTemplate.Resources.Limits = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(tc.limit)}
+			}
+			if tc.increase != "" {
+				crd.Spec.SelfHeal = &cosmosv1.SelfHealSpec{}
+				if tc.increase != "off" {
+					cfg := &cosmosv1.PVCAutoScaleSpec{IncreaseQuantity: tc.increase, UsedSpacePercentage: 80}
+					if tc.max != "" {
+						cfg.MaxSize = resource.MustParse(tc.max)
+					}
+					crd.Spec.SelfHeal.PVCAutoScale = cfg
+				}
+			}
+			var status *cosmosv1.PVCAutoScaleStatus
+			if tc.requested != "" {
+				status = &cosmosv1.PVCAutoScaleStatus{RequestedSize: resource.MustParse(tc.requested)}
+			}
+			name := pvcName(&crd, 0)
+			crd.Status.SelfHealing.PVCAutoScale = map[string]*cosmosv1.PVCAutoScaleStatus{name: status}
+			var claims []*corev1.PersistentVolumeClaim
+			if tc.capacity != "" {
+				claim := &corev1.PersistentVolumeClaim{}
+				claim.Name = name
+				claim.Status.Phase = corev1.ClaimBound
+				claim.Status.Capacity = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(tc.capacity)}
+				claims = append(claims, claim)
+			}
+			pvcs := BuildPVCs(&crd, nil, claims)
+			require.Len(t, pvcs, 1)
+			got := pvcs[0].Object().Spec.Resources.Requests.Storage()
+			require.Truef(t, got.Equal(resource.MustParse(tc.want)), "want %s, got %s", tc.want, got)
+		})
+	}
 }

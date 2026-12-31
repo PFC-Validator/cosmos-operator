@@ -59,7 +59,7 @@ func validCR() *cosmosv1.CosmosFullNode {
 			Replicas:           1,
 			Type:               cosmosv1.FullNode,
 			RetentionPolicy:    &retain,
-			ServiceAccountName: "tenant-cosmos-node",
+			ServiceAccountName: "tenant-cosmos-node-val-a",
 			PodTemplate: cosmosv1.PodSpec{
 				Image: "ghcr.io/pfc-developer/heighliner/terra:v2.22.0-2" + digest,
 				Resources: corev1.ResourceRequirements{
@@ -297,6 +297,7 @@ func TestFromEnvRequiresSourceOnlyForPVCClone(t *testing.T) {
 func TestPolicyAllowsTenantOperationalChangesInsideEnvelope(t *testing.T) {
 	crd := validCR()
 	crd.Name = "val-g"
+	crd.Spec.ServiceAccountName = "tenant-cosmos-node-val-g"
 	crd.Spec.ChainSpec.ChainID = "pledgeway-rehearsal-2"
 	crd.Spec.ChainSpec.Network = "pledgeway-next"
 	crd.Spec.ChainSpec.Binary = "pledged"
@@ -436,5 +437,13 @@ func TestPolicyRejectsEscapeHatches(t *testing.T) {
 			mutate(crd)
 			require.Error(t, testPolicy().Validate(crd))
 		})
+	}
+}
+
+func TestTenantAccountIsBoundToCR(t *testing.T) {
+	for _, name := range []string{"tenant-cosmos-node", "tenant-cosmos-node-val-b"} {
+		crd := validCR()
+		crd.Spec.ServiceAccountName = name
+		require.ErrorContains(t, testPolicy().Validate(crd), "spec.serviceAccountName")
 	}
 }

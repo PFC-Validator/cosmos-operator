@@ -43,7 +43,7 @@ func TestClient_DiskUsage(t *testing.T) {
 			if err != nil {
 				panic(err)
 			}
-			return &http.Response{Body: io.NopCloser(bytes.NewReader(b))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(b))}, nil
 		}
 
 		got, err := client.DiskUsage(ctx, host, homeDir)
@@ -73,7 +73,8 @@ func TestClient_DiskUsage(t *testing.T) {
 				panic(err)
 			}
 			return &http.Response{
-				Body: io.NopCloser(bytes.NewReader(b)),
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(bytes.NewReader(b)),
 			}, nil
 		}
 
@@ -88,7 +89,8 @@ func TestClient_DiskUsage(t *testing.T) {
 
 		client.httpDo = func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
-				Body: io.NopCloser(strings.NewReader("{")),
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader("{")),
 			}, nil
 		}
 
@@ -103,7 +105,8 @@ func TestClient_DiskUsage(t *testing.T) {
 
 		client.httpDo = func(req *http.Request) (*http.Response, error) {
 			return &http.Response{
-				Body: io.NopCloser(strings.NewReader(`{}`)),
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{}`)),
 			}, nil
 		}
 
