@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+
+	"github.com/bryanlabs/cosmos-operator/internal/nodehttp"
 )
 
 // Client can be used to query healthcheck information.
@@ -18,7 +20,7 @@ type Client struct {
 
 func NewClient(client *http.Client) *Client {
 	return &Client{
-		httpDo: client.Do,
+		httpDo: nodehttp.Scoped(client).Do,
 	}
 }
 

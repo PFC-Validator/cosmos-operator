@@ -22,6 +22,18 @@ storage auto-scaling, and self-healing.
 - **SelfHeal** is a sub-spec of CosmosFullNode (not its own CRD): PVC auto-scaling and height-drift
   mitigation, run by `SelfHealingReconciler`.
 
+## Maintenance branch compatibility rollout
+- For one normal fullnode with fixed-size storage, set manager variables
+  `SPLIT_HELPER_TARGET` (namespace/name) and `SPLIT_HELPER_IMAGE` (digest-pinned
+  helper supporting versioncheck read and update). This opts that node into direct
+  HTTP polling and ignores status-driven storage growth. Leave both unset elsewhere.
+- To trial one Pod, set the fullnode annotation `cosmos.strange.love/split-helper-canary`
+  to its exact name while retaining the existing injected operator pin. After verifying
+  sync, remove that annotation and set `spec.injectedImages.operator` to the configured
+  image. This narrows the version Role and projects credentials only into updaters.
+- For rollback, restore the old CR pin and clear the annotation before reverting the
+  manager. This compatibility manager itself still supplies the legacy helper CLI.
+
 ## Restricted tenant mode (PFC fork)
 - Set `OPERATOR_KIND=TenantCosmosFullNode` and `OPERATOR_NAMESPACE=<tenant namespace>` to run a
   dedicated manager for one tenant. The separate kind prevents the cluster-wide

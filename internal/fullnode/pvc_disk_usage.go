@@ -10,6 +10,7 @@ import (
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
 	"github.com/bryanlabs/cosmos-operator/internal/healthcheck"
 	"github.com/bryanlabs/cosmos-operator/internal/kube"
+	"github.com/bryanlabs/cosmos-operator/internal/nodehttp"
 	"github.com/samber/lo"
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
@@ -65,7 +66,7 @@ func (c DiskUsageCollector) CollectDiskUsage(ctx context.Context, crd *cosmosv1.
 			pod := pods.Items[i]
 			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			resp, err := c.diskClient.DiskUsage(cctx, "http://"+pod.Status.PodIP, ChainHomeDir(crd))
+			resp, err := c.diskClient.DiskUsage(nodehttp.ForPod(cctx, &pod), "http://"+pod.Status.PodIP, ChainHomeDir(crd))
 			if err != nil {
 				errs[i] = fmt.Errorf("pod %s %s: %w", pod.Name, resp.Dir, err)
 				return nil

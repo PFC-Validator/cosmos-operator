@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
+	"github.com/bryanlabs/cosmos-operator/internal/compat"
 	"github.com/bryanlabs/cosmos-operator/internal/healthcheck"
 	"github.com/bryanlabs/cosmos-operator/internal/kube"
 	"github.com/bryanlabs/cosmos-operator/internal/version"
@@ -113,7 +114,7 @@ func NewPodBuilder(crd *cosmosv1.CosmosFullNode) PodBuilder {
 		},
 	}
 
-	if len(crd.Spec.ChainSpec.Versions) > 0 {
+	if !compat.Split(crd) && len(crd.Spec.ChainSpec.Versions) > 0 {
 		// version check sidecar, runs on inverval in case the instance is halting for upgrade.
 		pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{
 			Name:    "version-check-interval",
@@ -251,6 +252,7 @@ const (
 	volConfig    = "vol-config"     // Overlay items from ConfigMap.
 	volNodeKey   = "vol-node-key"   // Node key (p2p identity) projected from a Secret.
 	volSystemTmp = "vol-system-tmp" // Necessary for statesync or else you may see the error: ERR State sync failed err="failed to create chunk queue: unable to create temp dir for state sync chunks: stat /tmp: no such file or directory" module=statesync
+	volHeight    = "vol-version-height"
 	volTenantAPI = "vol-tenant-kube-api"
 )
 
@@ -352,8 +354,50 @@ func (b PodBuilder) WithOrdinal(ordinal int32) PodBuilder {
 		}
 	}
 
+	if compat.Split(b.crd) {
+		pod.Spec.AutomountServiceAccountToken = ptr(false)
+		if len(b.crd.Spec.ChainSpec.Versions) > 0 {
+			pod.Spec.Volumes = append(pod.Spec.Volumes, tenantAPIVolume(), corev1.Volume{
+				Name: volHeight, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			})
+			pod.Spec.InitContainers = append(pod.Spec.InitContainers, versionContainers(b.crd, false)...)
+			pod.Spec.Containers = append(pod.Spec.Containers, versionContainers(b.crd, true)...)
+		}
+	}
 	b.pod = pod
 	return b
+}
+
+// The updater has no chain or scratch mounts. The reader has no API
+// projection. Their only shared volume carries the next block height.
+func versionContainers(crd *cosmosv1.CosmosFullNode, daemon bool) []corev1.Container {
+	helper := func(name, mode string) corev1.Container {
+		command := []string{"/manager", "versioncheck", mode}
+		if daemon {
+			name += "-interval"
+			command = append(command, "--daemon")
+		}
+		return corev1.Container{
+			Name:            name,
+			Command:         command,
+			Image:           resolveOperatorImage(crd),
+			ImagePullPolicy: crd.Spec.PodTemplate.ImagePullPolicy,
+			Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("5m"),
+				corev1.ResourceMemory: resource.MustParse("16Mi"),
+			}},
+			VolumeMounts: []corev1.VolumeMount{{Name: volHeight, MountPath: "/run/height", ReadOnly: mode == "update"}},
+		}
+	}
+	reader := helper("version-reader", "read")
+	if backend := crd.Spec.ChainSpec.DatabaseBackend; backend != nil {
+		reader.Command = append(reader.Command, "--backend", *backend)
+	}
+	reader.Env = envVars(crd)
+	reader.VolumeMounts = append(reader.VolumeMounts, corev1.VolumeMount{Name: volChainHome, MountPath: ChainHomeDir(crd)})
+	updater := helper("version-check", "update")
+	updater.VolumeMounts = append(updater.VolumeMounts, tenantAPIVolumeMount())
+	return []corev1.Container{reader, updater}
 }
 
 func tenantAPIVolume() corev1.Volume {
@@ -647,6 +691,9 @@ fi
 		})
 	}
 
+	if compat.Split(crd) {
+		return required
+	}
 	versionCheckCmd := []string{"/manager", "versioncheck"}
 	if crd.Spec.ChainSpec.DatabaseBackend != nil {
 		versionCheckCmd = append(versionCheckCmd, "-b", *crd.Spec.ChainSpec.DatabaseBackend)

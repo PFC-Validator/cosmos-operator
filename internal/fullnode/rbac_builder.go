@@ -2,6 +2,7 @@ package fullnode
 
 import (
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
+	"github.com/bryanlabs/cosmos-operator/internal/compat"
 	"github.com/bryanlabs/cosmos-operator/internal/diff"
 	"github.com/bryanlabs/cosmos-operator/internal/kube"
 	corev1 "k8s.io/api/core/v1"
@@ -89,6 +90,37 @@ func BuildRoles(crd *cosmosv1.CosmosFullNode) []diff.Resource[*rbacv1.Role] {
 		},
 	}
 
+	if compat.Split(crd) {
+		cr.Rules = []rbacv1.PolicyRule{
+			{
+				APIGroups:     []string{"cosmos.strange.love"},
+				Resources:     []string{vcCRDResource},
+				ResourceNames: []string{crd.Name},
+				Verbs:         []string{"get"},
+			},
+			{
+				APIGroups:     []string{"cosmos.strange.love"},
+				Resources:     []string{vcCRDResource + "/status"},
+				ResourceNames: []string{crd.Name},
+				Verbs:         []string{"patch"},
+			},
+		}
+
+		// An empty resourceNames list grants access to every Pod. Omit the
+		// rule entirely when there are no replicas.
+		var podNames []string
+		for i := range crd.Spec.Replicas {
+			podNames = append(podNames, instanceName(crd, crd.Spec.Ordinals.Start+i))
+		}
+		if len(podNames) > 0 {
+			cr.Rules = append(cr.Rules, rbacv1.PolicyRule{
+				APIGroups:     []string{""},
+				Resources:     []string{"pods"},
+				ResourceNames: podNames,
+				Verbs:         []string{"get"},
+			})
+		}
+	}
 	cr.Labels = defaultLabels(crd, kube.ComponentLabel, "vc")
 
 	diffCr[0] = diff.Adapt(&cr, 0)

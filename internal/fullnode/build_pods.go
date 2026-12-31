@@ -2,6 +2,7 @@ package fullnode
 
 import (
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
+	"github.com/bryanlabs/cosmos-operator/internal/compat"
 	"github.com/bryanlabs/cosmos-operator/internal/diff"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -19,7 +20,11 @@ func BuildPods(crd *cosmosv1.CosmosFullNode, cksums ConfigChecksums) ([]diff.Res
 	)
 	candidates := podCandidates(crd)
 	for i := crd.Spec.Ordinals.Start; i < crd.Spec.Ordinals.Start+crd.Spec.Replicas; i++ {
-		pod, err := builder.WithOrdinal(i).Build()
+		replicaBuilder := builder
+		if selected := compat.ForPod(crd, instanceName(crd, i)); selected != crd {
+			replicaBuilder = NewPodBuilder(selected)
+		}
+		pod, err := replicaBuilder.WithOrdinal(i).Build()
 		if err != nil {
 			return nil, err
 		}

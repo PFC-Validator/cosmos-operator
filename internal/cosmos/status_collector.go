@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/bryanlabs/cosmos-operator/internal/nodehttp"
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -62,7 +63,7 @@ func (coll StatusCollector) Collect(ctx context.Context, pods []corev1.Pod) Stat
 			host := fmt.Sprintf("http://%s:%d", ip, rpcPort)
 			cctx, cancel := context.WithTimeout(ctx, coll.timeout)
 			defer cancel()
-			resp, err := coll.comet.Status(cctx, host)
+			resp, err := coll.comet.Status(nodehttp.ForPod(cctx, &pod), host)
 			if err != nil {
 				statuses[i].Err = err
 				return nil
