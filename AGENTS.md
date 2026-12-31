@@ -89,6 +89,7 @@ Branch `codex/cosmos-operator-v0.25.1-manifest` (safety copy: `backup-bryanlabs-
 - CRD API group is still `cosmos.strange.love` (domain unchanged); in-cluster CRs use that group.
 - Depends on `ghcr.io/bryanlabs/infra-toolkit` for init containers (maintain it alongside).
 - RocksDB build needs CGO plus a matching toolchain (the Dockerfile handles it).
+- Service updates and legacy adoption must preserve finalizers and retain the assigned load balancer class while the Service remains a LoadBalancer.
 - ScheduledVolumeSnapshot will not evict a pod to snapshot unless `replicas >= 2`.
 - Chain node images must be heighliner-compatible (uid:gid 1025:1025).
 
