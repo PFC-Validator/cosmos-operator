@@ -221,6 +221,16 @@ func (pc PodControl) Reconcile(
 	}
 
 	diffedUpdates := diffed.Updates()
+	hold := updatesHeld(crd)
+	if hold {
+		pending := len(diffedUpdates)
+		diffedUpdates = chainImageUpdates(crd, pods.Items, diffedUpdates)
+		if held := pending - len(diffedUpdates); held > 0 {
+			// Info, not Debug: a held rollout is a deliberate drift from the spec and the only
+			// signal an operator has that template changes are waiting on the annotation.
+			reporter.Info("Holding pod updates", "count", held, "annotation", holdUpdatesAnnotation)
+		}
+	}
 	if len(diffedUpdates) > 0 {
 		var (
 			updatedPods                      = 0
@@ -238,7 +248,7 @@ func (pc PodControl) Reconcile(
 			_, isAdditional := update.Labels[kube.BelongsToLabel]
 
 			if isAdditional {
-				if replicaName := update.Labels[kube.InstanceLabel]; replicaName != "" {
+				if replicaName := update.Labels[kube.BelongsToLabel]; replicaName != "" {
 					additionalPodsToUpdate[replicaName] = append(additionalPodsToUpdate[replicaName], update)
 				}
 			} else {
@@ -281,6 +291,8 @@ func (pc PodControl) Reconcile(
 							return true, rerr
 						}
 						if !ready {
+							// Companions must not fall through to template updates while their main pod waits.
+							delete(additionalPodsToUpdate, podName)
 							break // hold this pod; other pods may still proceed.
 						}
 						// awaiting version upgrade
@@ -326,6 +338,12 @@ func (pc PodControl) Reconcile(
 			ready = rpcReachablePods
 		}
 
+		// While held, only interrupted companion upgrades may remain here.
+		if hold {
+			for _, main := range mainPodsToUpdate {
+				delete(additionalPodsToUpdate, main.Name)
+			}
+		}
 		// Delete additional pods that need to be updated for non-version reasons
 		for _, pods := range additionalPodsToUpdate {
 			for _, pod := range pods {

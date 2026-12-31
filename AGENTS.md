@@ -31,6 +31,10 @@ storage auto-scaling, and self-healing.
 - The tenant snapshot-restore init container can use the chain CPU request and limit during
   bootstrap when `TENANT_SNAPSHOT_RESTORE_USE_NODE_CPU=true`; the default remains unchanged for
   rollout compatibility.
+- The tenant manager ignores `cosmos.bryanlabs.net/hold-updates` so tenants cannot defer platform
+  pod updates. Standard and canary managers honor this opt-in for template-only changes while
+  preserving chain image rollouts, upgrade delays, scaling and eviction recovery. Retry stale
+  versioned companion images even after the main pod has been replaced.
 - Node pods disable automatic token mounting. A short-lived API token is projected only into the
   operator-owned version-check containers; the untrusted chain binary receives no Kubernetes token.
 - A platform may optionally allow digest-verified snapshot restores from exact URL prefixes. Tenant
@@ -88,6 +92,7 @@ Branch `codex/cosmos-operator-v0.25.1-manifest` (safety copy: `backup-bryanlabs-
   `make deploy IMG=...`, `make deploy-prerelease`.
 
 ## Gotchas
+- Group versioned companion pods by their belongs-to main pod; upgrade delays must hold both together.
 - Go module path is `bryanlabs`, not `strangelove`; keep imports consistent.
 - CRD API group is still `cosmos.strange.love` (domain unchanged); in-cluster CRs use that group.
 - Depends on `ghcr.io/pfc-validator/infra-toolkit` for init containers (maintain it alongside).

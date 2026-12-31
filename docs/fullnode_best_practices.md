@@ -17,6 +17,29 @@ spec:
 
 Like a StatefulSet, the Operator uses the .metadata.name of the CosmosFullNode to name resources it creates and manages.
 
+## Defer pod replacements during maintenance
+
+Before upgrading the operator or infra-toolkit, set this annotation on the
+`CosmosFullNode` or `CanaryCosmosFullNode` to keep existing pods running.
+
+```yaml
+metadata:
+  annotations:
+    cosmos.bryanlabs.net/hold-updates: "true"
+```
+
+If the main pod is already upgraded but a companion still has an older image,
+the operator retries the image change specified by the active chain version.
+
+The hold defers **all template-only replacements**, including changes to resources,
+helper images, configuration checksums and additional pods. A chain image change
+still rolls the replica and its changed companion pods, subject to the configured
+upgrade delay and rollout strategy. Scaling and eviction recovery continue.
+New or recreated pods use the latest template.
+
+Remove the annotation during a maintenance window to roll out pending changes,
+including any deferred security fixes. The tenant manager ignores this annotation.
+
 ## Volumes, PVCs and StorageClass
 
 Generally, Volumes are bound to a single Availability Zone (AZ). Therefore, use or define a [StorageClass](https://kubernetes.io/docs/concepts/storage/storage-classes/)
