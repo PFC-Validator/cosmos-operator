@@ -353,6 +353,15 @@ func TestPodBuilder(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, contents)
 		require.FileExists(t, chainData)
+		again := exec.CommandContext(t.Context(), freshCont.Command[0], freshCont.Args...)
+		again.Env = cmd.Env
+		require.NoError(t, again.Run())
+		require.NoError(t, os.Remove(scratch))
+		require.NoError(t, os.Symlink(home, scratch))
+		unsafe := exec.CommandContext(t.Context(), freshCont.Command[0], freshCont.Args...)
+		unsafe.Env = cmd.Env
+		require.Error(t, unsafe.Run())
+		require.FileExists(t, chainData)
 
 		initCont := pod.Spec.InitContainers[1]
 		require.Contains(t, initCont.Args[1], `osmosisd init --chain-id osmosis-123 osmosis-6 --home "$CHAIN_HOME"`)

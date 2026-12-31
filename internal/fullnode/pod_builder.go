@@ -603,6 +603,10 @@ func resolveOperatorImage(crd *cosmosv1.CosmosFullNode) string {
 	return repo + ":" + version.DockerTag()
 }
 
+const scratchCleanup = `scratch="${HOME:?}/.tmp"
+[ -d "$scratch" ] && [ ! -L "$scratch" ] || exit 1
+rm -rf -- "$scratch"/* "$scratch"/.[!.]* "$scratch"/..?*`
+
 func initContainers(crd *cosmosv1.CosmosFullNode, moniker string) ([]corev1.Container, error) {
 	if err := ValidateSnapshotConfig(crd.Spec.ChainSpec); err != nil {
 		return nil, err
@@ -619,11 +623,10 @@ func initContainers(crd *cosmosv1.CosmosFullNode, moniker string) ([]corev1.Cont
 	}
 	required := []corev1.Container{
 		{
-			Name:    "clean-init",
-			Image:   resolveInfraToolImage(crd),
-			Command: []string{"sh"},
-			Args: []string{"-c", `scratch="${HOME:?}/.tmp"
-rm -rf -- "$scratch"/* "$scratch"/.[!.]* "$scratch"/..?*`},
+			Name:            "clean-init",
+			Image:           resolveInfraToolImage(crd),
+			Command:         []string{"sh"},
+			Args:            []string{"-c", scratchCleanup},
 			Env:             env,
 			ImagePullPolicy: tpl.ImagePullPolicy,
 			WorkingDir:      workDir,

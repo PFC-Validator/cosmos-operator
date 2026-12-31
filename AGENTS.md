@@ -122,3 +122,15 @@ file in the same change.
   mapping may choose a source commit. Only an active plan may initiate a GitOps PR.
 - Use plan height H unchanged. The controller and version checker already select the next block.
 - The upgrade watcher selects a reviewed Heighliner catalog entry with `chain`; chain IDs and endpoints remain explicit per network.
+
+## Reboot recovery
+
+- Clean only the init scratch directory. Reject missing directories and symlinks.
+- Reconcile one legacy pod at a time after successful repeated cleanup, a lost node
+  process and repeated chain-init failures. Require the same chain image, init command
+  and PVC, then delete only the owned pod with UID and resource-version preconditions.
+  This recovery can run during a template hold. It never deletes the PVC.
+- A cleanup-only revision change leaves healthy pods in place. Other changes still
+  follow normal rollout rules. For tenant migrations, TENANT_PREVIOUS_OPERATOR_IMAGE
+  can identify the prior pinned helper image for revision comparison only. Newly
+  created helpers use the current image.
