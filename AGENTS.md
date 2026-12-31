@@ -31,6 +31,9 @@ storage auto-scaling, and self-healing.
 - The tenant snapshot-restore init container can use the chain CPU request and limit during
   bootstrap when `TENANT_SNAPSHOT_RESTORE_USE_NODE_CPU=true`; the default remains unchanged for
   rollout compatibility.
+- The tenant manager ignores `cosmos.bryanlabs.net/hold-updates` so tenants cannot defer platform
+  pod updates. Standard and canary managers honor this opt-in for template-only changes while
+  preserving chain image rollouts, upgrade delays, scaling and eviction recovery.
 - Node pods disable automatic token mounting. A short-lived API token is projected only into the
   operator-owned version-check containers; the untrusted chain binary receives no Kubernetes token.
 - A platform may optionally allow digest-verified snapshot restores from exact URL prefixes. Tenant

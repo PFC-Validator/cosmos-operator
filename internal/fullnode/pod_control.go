@@ -221,6 +221,14 @@ func (pc PodControl) Reconcile(
 	}
 
 	diffedUpdates := diffed.Updates()
+	hold := updatesHeld(crd)
+	if hold {
+		pending := len(diffedUpdates)
+		diffedUpdates = chainImageUpdates(pods.Items, diffedUpdates)
+		if held := pending - len(diffedUpdates); held > 0 {
+			reporter.Debug("Holding pod updates", "count", held)
+		}
+	}
 	if len(diffedUpdates) > 0 {
 		var (
 			updatedPods                      = 0
@@ -238,7 +246,12 @@ func (pc PodControl) Reconcile(
 			_, isAdditional := update.Labels[kube.BelongsToLabel]
 
 			if isAdditional {
-				if replicaName := update.Labels[kube.InstanceLabel]; replicaName != "" {
+				replicaName := update.Labels[kube.InstanceLabel]
+				if hold {
+					// Only roll companions with their upgrading main pod, after its delay.
+					replicaName = update.Labels[kube.BelongsToLabel]
+				}
+				if replicaName != "" {
 					additionalPodsToUpdate[replicaName] = append(additionalPodsToUpdate[replicaName], update)
 				}
 			} else {
@@ -326,6 +339,10 @@ func (pc PodControl) Reconcile(
 			ready = rpcReachablePods
 		}
 
+		// Held companions left here are waiting for their main pod (e.g. upgrade delay).
+		if hold {
+			clear(additionalPodsToUpdate)
+		}
 		// Delete additional pods that need to be updated for non-version reasons
 		for _, pods := range additionalPodsToUpdate {
 			for _, pod := range pods {
