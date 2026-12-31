@@ -62,6 +62,7 @@ func TestSyncInfoStatus(t *testing.T) {
 
 		var inSync cosmos.CometStatus
 		inSync.Result.SyncInfo.LatestBlockHeight = "10000"
+		inSync.Result.SyncInfo.LatestBlockTime = ts
 
 		return cosmos.StatusCollection{
 			// Purposefully out of order to test sorting.
@@ -89,6 +90,8 @@ func TestSyncInfoStatus(t *testing.T) {
 		},
 	}
 
-	status := SyncInfoStatus(context.Background(), &crd, collector)
+	status, blockTimes := SyncInfoStatus(context.Background(), &crd, collector)
 	require.Equal(t, want, status)
+	require.Equal(t, ts, blockTimes["pod-1"])
+	require.NotContains(t, blockTimes, "pod-2")
 }

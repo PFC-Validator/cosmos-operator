@@ -582,6 +582,108 @@ func TestPodControl_Reconcile(t *testing.T) {
 		require.Equal(t, 5, mClient.DeleteCount)
 	})
 
+	t.Run("version upgrade replaces halted pods together with max block age", func(t *testing.T) {
+		crd := defaultCRD()
+		crd.Name = "hub"
+		crd.Namespace = namespace
+		crd.Annotations = map[string]string{maxBlockAgeAnnotation: "60s"}
+		crd.Spec.Replicas = 5
+		crd.Spec.RolloutStrategy = cosmosv1.RolloutStrategy{
+			MaxUnavailable: ptr(intstr.FromInt(2)),
+		}
+		crd.Spec.ChainSpec = cosmosv1.ChainSpec{
+			Versions: []cosmosv1.ChainVersion{
+				{
+					Image: "image",
+				},
+				{
+					UpgradeHeight: 100,
+					Image:         "new-image",
+				},
+			},
+		}
+		crd.Status.Height = make(map[string]uint64)
+
+		pods, err := BuildPods(&crd, nil)
+		require.NoError(t, err)
+		existing := diff.New(nil, pods).Creates()
+
+		mClient := newMockPodClient(existing)
+
+		// Every pod answers RPC but is stopped at the upgrade height on the old image.
+		syncInfo := make(map[string]*cosmosv1.SyncInfoPodStatus)
+		times := map[string]time.Time{}
+		for _, pod := range existing {
+			times[pod.Name] = time.Now().Add(-2 * time.Minute)
+			crd.Status.Height[pod.Name] = 100
+			syncInfo[pod.Name] = &cosmosv1.SyncInfoPodStatus{
+				Height: ptr(uint64(99)), Timestamp: metav1.Now(),
+				InSync: ptr(true),
+			}
+		}
+
+		control := NewPodControl(mClient, nil).WithBlockTimes(times)
+
+		requeue, err := control.Reconcile(ctx, nopReporter, &crd, nil, syncInfo)
+		require.NoError(t, err)
+		require.False(t, requeue)
+
+		require.Zero(t, mClient.CreateCount)
+		require.Equal(t, 5, mClient.DeleteCount, "all halted pods should be replaced in one pass")
+	})
+
+	t.Run("image swap in the current range still rolls with max block age", func(t *testing.T) {
+		crd := defaultCRD()
+		crd.Name = "hub"
+		crd.Namespace = namespace
+		crd.Annotations = map[string]string{maxBlockAgeAnnotation: "60s"}
+		crd.Spec.Replicas = 5
+		crd.Spec.RolloutStrategy = cosmosv1.RolloutStrategy{
+			MaxUnavailable: ptr(intstr.FromInt(2)),
+		}
+		crd.Spec.ChainSpec = cosmosv1.ChainSpec{
+			Versions: []cosmosv1.ChainVersion{
+				{
+					Image: "image",
+				},
+				{
+					UpgradeHeight: 100,
+					Image:         "new-image",
+				},
+			},
+		}
+		crd.Status.Height = make(map[string]uint64)
+		for i := 0; i < 5; i++ {
+			crd.Status.Height[fmt.Sprintf("hub-%d", i)] = 150
+		}
+
+		pods, err := BuildPods(&crd, nil)
+		require.NoError(t, err)
+		existing := diff.New(nil, pods).Creates()
+
+		mClient := newMockPodClient(existing)
+
+		syncInfo := make(map[string]*cosmosv1.SyncInfoPodStatus)
+		for _, pod := range existing {
+			syncInfo[pod.Name] = &cosmosv1.SyncInfoPodStatus{
+				Height: ptr(uint64(150)),
+				InSync: ptr(true),
+			}
+		}
+
+		// A patch release replaces the image of the active entry. The pods are healthy, so this stays a rolling update.
+		crd.Spec.ChainSpec.Versions[1].Image = "new-image-patched"
+
+		control := NewPodControl(mClient, nil)
+
+		requeue, err := control.Reconcile(ctx, nopReporter, &crd, nil, syncInfo)
+		require.NoError(t, err)
+		require.True(t, requeue)
+
+		require.Zero(t, mClient.CreateCount)
+		require.Equal(t, 2, mClient.DeleteCount)
+	})
+
 	t.Run("version mismatch with unreachable pod", func(t *testing.T) {
 		// Create a simple CRD with upgrade heights
 		crd := defaultCRD()
@@ -1266,6 +1368,19 @@ func TestPodControlReconcileUpgradeDelay(t *testing.T) {
 		return &crd, mClient, syncInfo, NewPodControl(mClient, nil)
 	}
 
+	t.Run("halted pods honor delay with missing or lagging RPC height", func(t *testing.T) {
+		crd, mClient, syncInfo, control := newSetup()
+		crd.Annotations = map[string]string{maxBlockAgeAnnotation: "60s"}
+		syncInfo["hub-0"].Height = ptr(uint64(99))
+		syncInfo["hub-1"].Height = nil
+		syncInfo["hub-1"].Error = ptr("RPC down")
+		requeue, err := control.Reconcile(ctx, nopReporter, crd, nil, syncInfo)
+		require.NoError(t, err)
+		require.True(t, requeue)
+		require.Equal(t, 2, mClient.PatchCount)
+		require.Zero(t, mClient.DeleteCount)
+	})
+
 	t.Run("holds version upgrade deletion while the delay is armed", func(t *testing.T) {
 		crd, mClient, syncInfo, control := newSetup()
 
@@ -1315,4 +1430,69 @@ func TestPodControlReconcileUpgradeDelay(t *testing.T) {
 		require.True(t, requeue)
 		require.Zero(t, mClient.DeleteCount) // the unreachable pod was NOT deleted
 	})
+}
+
+func TestHaltedUpgradeCompanionsWaitForDelay(t *testing.T) {
+	for _, elapsed := range []bool{false, true} {
+		t.Run(fmt.Sprint(elapsed), func(t *testing.T) {
+			crd := defaultCRD()
+			crd.Name, crd.Namespace = "hub", "test"
+			crd.Annotations = map[string]string{maxBlockAgeAnnotation: "60s"}
+			crd.Spec.Replicas = 2
+			crd.Spec.ChainSpec.Versions = []cosmosv1.ChainVersion{
+				{Image: "old"}, {UpgradeHeight: 100, Image: "new", UpgradeDelaySeconds: 60},
+			}
+			crd.Spec.AdditionalVersionedPods = []cosmosv1.AdditionalPodSpec{{
+				Name: "companion", PodSpec: corev1.PodSpec{Containers: []corev1.Container{{Name: "node", Image: "old"}}}},
+			}
+			pods, err := BuildPods(&crd, nil)
+			require.NoError(t, err)
+			existing := diff.New(nil, pods).Creates()
+			if elapsed {
+				for _, pod := range existing {
+					pod.Annotations[upgradeDelayKey] = strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10)
+				}
+			}
+			m := newMockPodClient(existing)
+			crd.Status.Height = map[string]uint64{"hub-0": 100, "hub-1": 100}
+			syncInfo := map[string]*cosmosv1.SyncInfoPodStatus{
+				"hub-0": {Height: ptr(uint64(99)), InSync: ptr(true), Timestamp: metav1.Now()},
+				"hub-1": {Height: ptr(uint64(99)), InSync: ptr(true), Timestamp: metav1.Now()},
+			}
+			requeue, err := NewPodControl(m, nil).WithBlockTimes(map[string]time.Time{"hub-0": time.Now().Add(-2 * time.Minute), "hub-1": time.Now().Add(-2 * time.Minute)}).Reconcile(t.Context(), nopReporter, &crd, nil, syncInfo)
+			require.NoError(t, err)
+			require.Equal(t, !elapsed, requeue)
+			if elapsed {
+				require.Equal(t, 4, m.DeleteCount, "both main pods and their companions upgrade together")
+			} else {
+				require.Equal(t, 2, m.PatchCount)
+				require.Zero(t, m.DeleteCount, "companions must wait for their main pod's delay")
+			}
+		})
+	}
+}
+
+func TestAdvancingReplicasRespectBudget(t *testing.T) {
+	c := defaultCRD()
+	c.Name = "hub"
+	c.Namespace = "test"
+	c.Spec.Replicas = 5
+	c.Annotations = map[string]string{maxBlockAgeAnnotation: "60s"}
+	c.Spec.RolloutStrategy.MaxUnavailable = ptr(intstr.FromInt(1))
+	c.Spec.ChainSpec.Versions = []cosmosv1.ChainVersion{{Image: "old"}, {UpgradeHeight: 100, Image: "new"}}
+	old, err := BuildPods(&c, nil)
+	require.NoError(t, err)
+	m := newMockPodClient(diff.New(nil, old).Creates())
+	c.Status.Height = map[string]uint64{}
+	status := map[string]*cosmosv1.SyncInfoPodStatus{}
+	times := map[string]time.Time{}
+	for i := 0; i < 5; i++ {
+		n := fmt.Sprintf("hub-%d", i)
+		c.Status.Height[n] = 120
+		times[n] = time.Now().Add(-time.Second)
+		status[n] = &cosmosv1.SyncInfoPodStatus{Height: ptr(uint64(122)), InSync: ptr(true), Timestamp: metav1.Now()}
+	}
+	_, err = NewPodControl(m, nil).WithBlockTimes(times).Reconcile(t.Context(), nopReporter, &c, nil, status)
+	require.NoError(t, err)
+	require.Equal(t, 1, m.DeleteCount)
 }

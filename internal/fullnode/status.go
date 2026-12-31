@@ -2,6 +2,7 @@ package fullnode
 
 import (
 	"context"
+	"time"
 
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
 	"github.com/bryanlabs/cosmos-operator/internal/cosmos"
@@ -26,7 +27,8 @@ func SyncInfoStatus(
 	ctx context.Context,
 	crd *cosmosv1.CosmosFullNode,
 	collector StatusCollector,
-) map[string]*cosmosv1.SyncInfoPodStatus {
+) (map[string]*cosmosv1.SyncInfoPodStatus, map[string]time.Time) {
+	blockTimes := make(map[string]time.Time)
 	status := make(map[string]*cosmosv1.SyncInfoPodStatus, crd.Spec.Replicas)
 
 	coll := collector.Collect(ctx, client.ObjectKeyFromObject(crd))
@@ -41,10 +43,11 @@ func SyncInfoStatus(
 			status[podName] = &stat
 			continue
 		}
+		blockTimes[podName] = comet.Result.SyncInfo.LatestBlockTime
 		stat.Height = ptr(comet.LatestBlockHeight())
 		stat.InSync = ptr(!comet.Result.SyncInfo.CatchingUp)
 		status[podName] = &stat
 	}
 
-	return status
+	return status, blockTimes
 }
