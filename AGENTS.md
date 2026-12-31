@@ -54,8 +54,8 @@ Branch `codex/cosmos-operator-v0.25.1-manifest` (safety copy: `backup-bryanlabs-
   fork; all imports use the bryanlabs path, do not mix upstream paths).
 - **Dynamic P2P/RPC ports** driven by `CometConfig.P2PPort()/RPCPort()` from the CR spec instead of
   hardcoded constants (lets non-standard chains like Thornode use 27147/27146).
-- **Init images** default to `ghcr.io/bryanlabs/infra-toolkit` (not the strangelove one). See the
-  `infra-toolkit` repo.
+- **Init images** default to `ghcr.io/pfc-validator/infra-toolkit` at `v0.2.4` (linux/amd64).
+  Tenant mode also pins the OCI index digest. Verify both against GHCR on each upgrade.
 - **Manager image pinned** to `ghcr.io/bryanlabs/cosmos-operator:v0.25.1` in
   `config/manager/kustomization.yaml`.
 - Multi-version rollout via `--label-selector=cosmos-operator-version=<tag>` so several operator
@@ -87,7 +87,7 @@ Branch `codex/cosmos-operator-v0.25.1-manifest` (safety copy: `backup-bryanlabs-
 ## Gotchas
 - Go module path is `bryanlabs`, not `strangelove`; keep imports consistent.
 - CRD API group is still `cosmos.strange.love` (domain unchanged); in-cluster CRs use that group.
-- Depends on `ghcr.io/bryanlabs/infra-toolkit` for init containers (maintain it alongside).
+- Depends on `ghcr.io/pfc-validator/infra-toolkit` for init containers (maintain it alongside).
 - RocksDB build needs CGO plus a matching toolchain (the Dockerfile handles it).
 - ScheduledVolumeSnapshot will not evict a pod to snapshot unless `replicas >= 2`.
 - Chain node images must be heighliner-compatible (uid:gid 1025:1025).
