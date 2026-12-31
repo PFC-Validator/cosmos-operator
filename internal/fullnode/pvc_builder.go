@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
+	"github.com/bryanlabs/cosmos-operator/internal/compat"
 	"github.com/bryanlabs/cosmos-operator/internal/diff"
 	"github.com/bryanlabs/cosmos-operator/internal/kube"
 	"gopkg.in/inf.v0"
@@ -103,7 +104,8 @@ func pvcResources(
 		return toVolumeResources(*reqs)
 	}
 
-	if autoScale := crd.Status.SelfHealing.PVCAutoScale; autoScale != nil {
+	// The isolated fullnode has fixed storage. Never take its desired size from status.
+	if autoScale := crd.Status.SelfHealing.PVCAutoScale; !compat.Target(crd.Namespace, crd.Name) && autoScale != nil {
 		if status, ok := autoScale[name]; ok {
 			requestedSize := status.RequestedSize.DeepCopy()
 			newSize := requestedSize.AsDec()
