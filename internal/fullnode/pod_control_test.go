@@ -326,13 +326,6 @@ func TestPodControl_Reconcile(t *testing.T) {
 
 		existing := diff.New(nil, pods).Creates()
 
-		// Add labels to identify additional pods
-		for i, pod := range existing {
-			if i >= 5 { // First 5 are main pods, rest are additional
-				pod.Labels[kube.BelongsToLabel] = fmt.Sprintf("hub-%d", i-5)
-			}
-		}
-
 		// Create a fresh mock client with the existing pods
 		mClient := newMockPodClient(existing)
 		mClient.DeleteCount = 0 // Reset delete count to be sure
@@ -364,89 +357,38 @@ func TestPodControl_Reconcile(t *testing.T) {
 
 		require.Zero(t, mClient.CreateCount)
 
-		// With these changes, we expect:
-		// - 2 main pods deleted (based on maxUnavailable=2)
-		// - All 5 additional pods deleted (since they all have image changes)
-		require.Equal(t, 7, mClient.DeleteCount, "Expected 2 main pods + 5 additional pods to be deleted")
+		require.Equal(t, 4, mClient.DeleteCount, "replace two main pods and only their two companions")
 
-		// Reset the mock client for the next phase
-		// Create a new list with the deleted pods removed
-		var remainingPods []*corev1.Pod
-		for _, pod := range existing {
-			// Keep pods that weren't deleted (hub-2, hub-3, hub-4)
-			if pod.Labels[kube.BelongsToLabel] == "" && pod.Name != "hub-0" && pod.Name != "hub-1" {
-				remainingPods = append(remainingPods, pod)
+		// Recreate the first two pairs from the desired templates, but keep them
+		// unready. The remaining three pairs must stay untouched at the budget.
+		desired, err := BuildPods(&crd, nil)
+		require.NoError(t, err)
+		replacements := diff.New(nil, desired).Creates()
+		for i, pod := range existing {
+			for _, replacement := range replacements {
+				if pod.Name == replacement.Name && (pod.Name == "hub-0" || pod.Name == "hub-1" ||
+					pod.Labels[kube.BelongsToLabel] == "hub-0" || pod.Labels[kube.BelongsToLabel] == "hub-1") {
+					existing[i] = replacement
+				}
 			}
 		}
-
-		mClient = newMockPodClient(remainingPods)
+		mClient = newMockPodClient(existing)
 		control = NewPodControl(mClient, nil)
-
-		// Update syncInfo to reflect deleted pods
-		syncInfo["hub-0"] = &cosmosv1.SyncInfoPodStatus{
-			InSync: nil,
-			Error:  ptr("upgrade in progress"),
-		}
-		syncInfo["hub-1"] = &cosmosv1.SyncInfoPodStatus{
-			InSync: nil,
-			Error:  ptr("upgrade in progress"),
-		}
-
-		// PHASE 2: Continue rollout with remaining main pods
-		t.Log("Phase 2: Continue rollout with remaining pods")
-		control.computeRollout = func(maxUnavail *intstr.IntOrString, desired, ready int) int {
-			require.EqualValues(t, crd.Spec.Replicas, desired)
-			require.Equal(t, 3, ready) // 3 main pods still ready
-			return kube.ComputeRollout(maxUnavail, desired, ready)
-		}
-
+		syncInfo["hub-0"] = &cosmosv1.SyncInfoPodStatus{Error: ptr("starting")}
+		syncInfo["hub-1"] = &cosmosv1.SyncInfoPodStatus{Error: ptr("starting")}
 		requeue, err = control.Reconcile(ctx, nopReporter, &crd, nil, syncInfo)
 		require.NoError(t, err)
 		require.True(t, requeue)
+		require.Zero(t, mClient.DeleteCount)
+		require.Zero(t, mClient.CreateCount)
 
-		// No more pods should be deleted - we're at maxUnavailable
-		require.Equal(t, 0, mClient.DeleteCount, "No more pods should be deleted at this point")
-
-		// PHASE 3: Simulate completed upgrade of first pods
-		t.Log("Phase 3: First pods complete upgrade")
-		syncInfo["hub-0"] = &cosmosv1.SyncInfoPodStatus{
-			InSync: ptr(true),
-			Error:  nil,
-		}
-
-		// Add the upgraded pods back to the list
-		upgradedMainPod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:   "hub-0",
-				Labels: map[string]string{},
-			},
-			Spec: corev1.PodSpec{
-				Containers: []corev1.Container{
-					{
-						Name:  "node",
-						Image: "new-image", // Updated image
-					},
-				},
-			},
-		}
-
-		// Update the client with the new pod state
-		remainingPods = append(remainingPods, upgradedMainPod)
-		mClient = newMockPodClient(remainingPods)
-		control = NewPodControl(mClient, nil)
-
-		control.computeRollout = func(maxUnavail *intstr.IntOrString, desired, ready int) int {
-			require.EqualValues(t, crd.Spec.Replicas, desired)
-			require.Equal(t, 4, ready) // 4 main pods now ready
-			return kube.ComputeRollout(maxUnavail, desired, ready)
-		}
-
+		// One recovered main pod frees room for exactly one more pair.
+		syncInfo["hub-0"] = &cosmosv1.SyncInfoPodStatus{InSync: ptr(true)}
 		requeue, err = control.Reconcile(ctx, nopReporter, &crd, nil, syncInfo)
 		require.NoError(t, err)
 		require.True(t, requeue)
+		require.Equal(t, 2, mClient.DeleteCount)
 
-		// Should delete one more main pod
-		require.Equal(t, 1, mClient.DeleteCount, "Should delete one more main pod")
 	})
 
 	t.Run("rollout version upgrade rolling", func(t *testing.T) {
@@ -1487,4 +1429,44 @@ func TestPodControlReconcileUpgradeDelay(t *testing.T) {
 		require.True(t, requeue)
 		require.Zero(t, mClient.DeleteCount) // the unreachable pod was NOT deleted
 	})
+}
+
+func TestHaltedUpgradeCompanionsWaitForDelay(t *testing.T) {
+	for _, elapsed := range []bool{false, true} {
+		t.Run(fmt.Sprint(elapsed), func(t *testing.T) {
+			crd := defaultCRD()
+			crd.Name, crd.Namespace = "hub", "test"
+			crd.Annotations = map[string]string{maxBlockAgeAnnotation: "60s"}
+			crd.Spec.Replicas = 2
+			crd.Spec.ChainSpec.Versions = []cosmosv1.ChainVersion{
+				{Image: "old"}, {UpgradeHeight: 100, Image: "new", UpgradeDelaySeconds: 60},
+			}
+			crd.Spec.AdditionalVersionedPods = []cosmosv1.AdditionalPodSpec{{
+				Name: "companion", PodSpec: corev1.PodSpec{Containers: []corev1.Container{{Name: "node", Image: "old"}}}},
+			}
+			pods, err := BuildPods(&crd, nil)
+			require.NoError(t, err)
+			existing := diff.New(nil, pods).Creates()
+			if elapsed {
+				for _, pod := range existing {
+					pod.Annotations[upgradeDelayKey] = strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10)
+				}
+			}
+			m := newMockPodClient(existing)
+			crd.Status.Height = map[string]uint64{"hub-0": 100, "hub-1": 100}
+			syncInfo := map[string]*cosmosv1.SyncInfoPodStatus{
+				"hub-0": {Height: ptr(uint64(99)), InSync: ptr(true)},
+				"hub-1": {Height: ptr(uint64(99)), InSync: ptr(true)},
+			}
+			requeue, err := NewPodControl(m, nil).Reconcile(t.Context(), nopReporter, &crd, nil, syncInfo)
+			require.NoError(t, err)
+			require.Equal(t, !elapsed, requeue)
+			if elapsed {
+				require.Equal(t, 4, m.DeleteCount, "both main pods and their companions upgrade together")
+			} else {
+				require.Equal(t, 2, m.PatchCount)
+				require.Zero(t, m.DeleteCount, "companions must wait for their main pod's delay")
+			}
+		})
+	}
 }

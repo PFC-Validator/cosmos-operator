@@ -238,7 +238,7 @@ func (pc PodControl) Reconcile(
 			_, isAdditional := update.Labels[kube.BelongsToLabel]
 
 			if isAdditional {
-				if replicaName := update.Labels[kube.InstanceLabel]; replicaName != "" {
+				if replicaName := update.Labels[kube.BelongsToLabel]; replicaName != "" {
 					additionalPodsToUpdate[replicaName] = append(additionalPodsToUpdate[replicaName], update)
 				}
 			} else {
@@ -289,6 +289,8 @@ func (pc PodControl) Reconcile(
 							return true, rerr
 						}
 						if !ready {
+							// Companions must not fall through to template updates while their main pod waits.
+							delete(additionalPodsToUpdate, podName)
 							break // hold this pod; other pods may still proceed.
 						}
 						// awaiting version upgrade

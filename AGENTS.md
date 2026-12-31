@@ -88,6 +88,7 @@ Branch `codex/cosmos-operator-v0.25.1-manifest` (safety copy: `backup-bryanlabs-
   `make deploy IMG=...`, `make deploy-prerelease`.
 
 ## Gotchas
+- Group versioned companion pods by their belongs-to main pod; upgrade delays must hold both together.
 - Go module path is `bryanlabs`, not `strangelove`; keep imports consistent.
 - CRD API group is still `cosmos.strange.love` (domain unchanged); in-cluster CRs use that group.
 - Depends on `ghcr.io/bryanlabs/infra-toolkit` for init containers (maintain it alongside).
