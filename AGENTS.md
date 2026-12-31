@@ -106,3 +106,4 @@ file in the same change.
 - Keep the manager and chain pods free of GitHub credentials. Only a reviewed release
   mapping may choose a source commit. Only an active plan may initiate a GitOps PR.
 - Use plan height H unchanged. The controller and version checker already select the next block.
+- The upgrade watcher selects a reviewed Heighliner catalog entry with `chain`; chain IDs and endpoints remain explicit per network.

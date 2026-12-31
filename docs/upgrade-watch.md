@@ -1,4 +1,4 @@
-# Watching Cosmos Hub upgrades
+# Watching Cosmos SDK chain upgrades
 
 Run `go run ./cmd/upgrade-watch -config upgrade-watch.json` for one read-only
 observation. The command is separate from the Kubernetes manager. It needs
@@ -17,6 +17,7 @@ for the network and the actual manifest path in the deployment repository.
 
 ```json
 {
+  "chain": "gaia",
   "chainID": "cosmoshub-4",
   "node": "cosmoshub",
   "manifest": "nodes/hub.yaml",
@@ -34,7 +35,21 @@ for the network and the actual manifest path in the deployment repository.
 }
 ```
 
-The initial policy permits only Gaia on cosmoshub-4, built for linux/amd64.
+Set `chain` to a reviewed Heighliner `chains/` entry name or a single-entry
+filename. Examples: `gaia`, `orai` (alias for `oraichain`), `provenance`, `terra`,
+and `terra-classic`. The builder resolves its repository, binary and recipe from
+the pinned catalog, without a separate chain allowlist in this watcher. Images
+are built for linux/amd64. Existing cosmoshub-4 configs without `chain` default
+to `gaia`; all other networks must name their catalog entry explicitly.
+
+Provide the actual `chainID`, trusted RPC/REST endpoints and manifest separately
+for each network. The watcher verifies that both endpoints and the manifest
+match that chain ID. Only networks exposing the supported Cosmos SDK governance,
+upgrade and CometBFT APIs are eligible; a Heighliner entry by itself does not
+prove API compatibility. The imported template or binaries without a matching
+`version` command fail in the builder and require an adapter. Use one serialized
+scheduler per configured target. Real chain builds and bootstraps must be checked
+before rollout, including for the newly selectable Orai, Provenance and Terra.
 Each entry authorizes one plan name and height. A matching proposal ID also
 allows a speculative build during voting. Omit the ID to wait for a scheduled
 plan. The SDK current plan supplies no proposal ID. An unmapped scheduled

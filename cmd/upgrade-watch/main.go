@@ -22,9 +22,9 @@ import (
 )
 
 type config struct {
-	ChainID, Node, Manifest, REST, RPC, BuilderSHA string
-	DelaySeconds                                   uint64
-	Releases                                       []release
+	Chain, ChainID, Node, Manifest, REST, RPC, BuilderSHA string
+	DelaySeconds                                          uint64
+	Releases                                              []release
 }
 
 type release struct {
@@ -33,9 +33,10 @@ type release struct {
 }
 
 var (
-	sha        = regexp.MustCompile("^[0-9a-f]{40}$")
-	tagPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$`)
-	safeName   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$`)
+	sha          = regexp.MustCompile("^[0-9a-f]{40}$")
+	tagPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	chainPattern = regexp.MustCompile(`^[a-z0-9]+([_-][a-z0-9]+)*$`)
+	safeName     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$`)
 )
 
 func readConfig(r io.Reader) (config, error) {
@@ -48,8 +49,11 @@ func readConfig(r io.Reader) (config, error) {
 	if d.Decode(new(any)) != io.EOF {
 		return c, errors.New("expected one configuration")
 	}
-	if c.ChainID != "cosmoshub-4" || !safeName.MatchString(c.Node) || !sha.MatchString(c.BuilderSHA) || c.DelaySeconds > 86400 {
-		return c, errors.New("expected cosmoshub-4, a node name, pinned builder SHA and delay <= 1 day")
+	if c.Chain == "" && c.ChainID == "cosmoshub-4" {
+		c.Chain = "gaia" // Preserve existing Cosmos Hub configurations.
+	}
+	if !chainPattern.MatchString(c.Chain) || !safeName.MatchString(c.ChainID) || !safeName.MatchString(c.Node) || !sha.MatchString(c.BuilderSHA) || c.DelaySeconds > 86400 {
+		return c, errors.New("expected catalog chain, chain ID, node name, pinned builder SHA and delay <= 1 day")
 	}
 	for _, s := range []string{c.REST, c.RPC} {
 		u, err := url.Parse(s)
@@ -197,7 +201,7 @@ func run() error {
 		}
 		r.repo = &repository{client: client, name: repo, token: gitToken, bot: login}
 		r.ensure = func(ctx context.Context, m release) (string, error) {
-			return build.Ensure(ctx, client, token, c.BuilderSHA, "gaia", m.Tag, m.Commit)
+			return build.Ensure(ctx, client, token, c.BuilderSHA, c.Chain, m.Tag, m.Commit)
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)

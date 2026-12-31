@@ -209,3 +209,16 @@ func TestReinstatedPlan(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogChains(t *testing.T) {
+	for _, chain := range []string{"gaia", "orai", "oraichain", "provenance", "terra", "terra-classic", "osmosis"} {
+		t.Run(chain, func(t *testing.T) {
+			c, err := readConfig(strings.NewReader(`{"chain":"` + chain + `","chainID":"network-1","node":"node","manifest":"node.yaml","rest":"https://rest.example","rpc":"https://rpc.example","builderSHA":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","releases":[{"plan":"upgrade","height":500,"tag":"1.2.3","commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}`))
+			require.NoError(t, err)
+			require.Equal(t, chain, c.Chain)
+			other := c
+			other.Chain = chain + "-other"
+			require.NotEqual(t, branch(c, c.Releases[0]), branch(other, c.Releases[0]))
+		})
+	}
+}

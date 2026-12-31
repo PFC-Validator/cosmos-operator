@@ -72,7 +72,7 @@ func prefix(c config) string {
 }
 
 func branch(c config, m release) string {
-	id := sha256.Sum256([]byte(fmt.Sprintf("%s\n%s\n%s\n%d\n%s", m.Plan, m.Tag, m.Commit, c.DelaySeconds, c.BuilderSHA)))
+	id := sha256.Sum256([]byte(fmt.Sprintf("%s\n%s\n%s\n%d\n%s\n%s", m.Plan, m.Tag, m.Commit, c.DelaySeconds, c.BuilderSHA, c.Chain)))
 	return fmt.Sprintf("%s%d-%x", prefix(c), m.Height, id[:10])
 }
 
@@ -183,7 +183,7 @@ func (g repository) propose(ctx context.Context, c config, m release, image stri
 	if err != nil || bytes.Equal(raw, next) {
 		return err
 	}
-	title := fmt.Sprintf("Upgrade %s to Gaia %s at height %d", c.Node, m.Tag, m.Height)
+	title := fmt.Sprintf("Upgrade %s to %s %s at height %d", c.Node, c.Chain, m.Tag, m.Height)
 	var tree, commit struct{ SHA string }
 	entry := fields{"path": c.Manifest, "mode": "100644", "type": "blob", "content": string(next)}
 	if err := g.api(ctx, "POST", "/git/trees", fields{"base_tree": base.Commit.Tree.SHA, "tree": []fields{entry}}, &tree); err != nil {
@@ -209,6 +209,6 @@ func (g repository) propose(ctx context.Context, c config, m release, image stri
 	if !obs.ETA.IsZero() {
 		timing += fmt.Sprintf(" Estimated upgrade time is %s based on the previous 100 blocks.", obs.ETA.UTC().Format(time.RFC3339))
 	}
-	body := fmt.Sprintf("%s\n%sThe current %s upgrade plan is %s at height %d. The configured delay is %d seconds. %s\n\n[Release notes](https://github.com/cosmos/gaia/releases/tag/%s) · [Source](https://github.com/cosmos/gaia/commit/%s)\n\nHeighliner completed its smoke test and scan gate for `%s`.\n\nBefore merging, verify the active plan, release compatibility, remaining blocks and image pull access. Flux applies the change after merge.", marker(commit.SHA), proposal, c.ChainID, m.Plan, m.Height, c.DelaySeconds, timing, m.Tag, m.Commit, image)
+	body := fmt.Sprintf("%s\n%sThe current %s upgrade plan is %s at height %d. The configured delay is %d seconds. %s\n\nReviewed release `%s` at source commit `%s`. Resolve its upstream repository from the [pinned Heighliner catalog](https://github.com/PFC-Validator/heighliner/tree/%s/chains); selected entry: `%s`.\n\nHeighliner completed its smoke test and scan gate for `%s`.\n\nBefore merging, verify the active plan, release compatibility, remaining blocks and image pull access. Flux applies the change after merge.", marker(commit.SHA), proposal, c.ChainID, m.Plan, m.Height, c.DelaySeconds, timing, m.Tag, m.Commit, c.BuilderSHA, c.Chain, image)
 	return g.api(ctx, "POST", "/pulls", fields{"title": title, "head": ref, "base": "main", "body": body}, nil)
 }
