@@ -1,9 +1,11 @@
-// Package compat confines the maintenance branch opt-in to a single normal fullnode.
+// Package compat confines the maintenance branch opt-in to explicitly named normal fullnodes.
 package compat
 
 import (
 	"os"
 	"regexp"
+	"slices"
+	"strings"
 
 	cosmosv1 "github.com/bryanlabs/cosmos-operator/api/v1"
 )
@@ -14,7 +16,7 @@ var pinned = regexp.MustCompile(`^[^@[:space:]]+@sha256:[0-9a-f]{64}$`)
 
 func Target(namespace, name string) bool {
 	return cosmosv1.ManagedFullNodeKind() == cosmosv1.CosmosFullNodeController &&
-		namespace != "" && name != "" && namespace+"/"+name == os.Getenv("SPLIT_HELPER_TARGET") &&
+		namespace != "" && name != "" && slices.Contains(strings.Split(os.Getenv("SPLIT_HELPER_TARGET"), ","), namespace+"/"+name) &&
 		pinned.MatchString(os.Getenv("SPLIT_HELPER_IMAGE"))
 }
 
