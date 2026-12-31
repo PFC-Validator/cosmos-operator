@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+
+	"github.com/bryanlabs/cosmos-operator/internal/nodehttp"
 )
 
 // Client can be used to query healthcheck information.
@@ -18,7 +20,7 @@ type Client struct {
 
 func NewClient(client *http.Client) *Client {
 	return &Client{
-		httpDo: client.Do,
+		httpDo: nodehttp.Direct(client).Do,
 	}
 }
 
@@ -47,6 +49,9 @@ func (c Client) DiskUsage(ctx context.Context, host, homeDir string) (DiskUsageR
 		return diskResp, fmt.Errorf("http do: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return diskResp, fmt.Errorf("disk usage returned HTTP %d", resp.StatusCode)
+	}
 	if err = json.NewDecoder(resp.Body).Decode(&diskResp); err != nil {
 		return diskResp, fmt.Errorf("malformed json: %w", err)
 	}

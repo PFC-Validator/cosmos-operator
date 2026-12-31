@@ -315,7 +315,7 @@ func TestPodBuilder(t *testing.T) {
 		}
 		require.Equal(t, healthPort, healthContainer.Ports[0])
 
-		require.Len(t, lo.Map(pod.Spec.InitContainers, func(c corev1.Container, _ int) string { return c.Name }), 7)
+		require.Len(t, lo.Map(pod.Spec.InitContainers, func(c corev1.Container, _ int) string { return c.Name }), 6)
 
 		wantInitImages := []string{
 			infraToolImage,
@@ -324,7 +324,6 @@ func TestPodBuilder(t *testing.T) {
 			infraToolImage,
 			infraToolImage,
 			infraToolImage,
-			"ghcr.io/pfc-validator/cosmos-operator:latest",
 		}
 		require.Equal(t, wantInitImages, lo.Map(pod.Spec.InitContainers, func(c corev1.Container, _ int) string {
 			return c.Image
@@ -671,7 +670,7 @@ gaiad start --home /home/operator/cosmos`
 		require.Equal(t, "/foo", extraVol[0].MountPath)
 
 		initConts := lo.SliceToMap(pod.Spec.InitContainers, func(c corev1.Container) (string, corev1.Container) { return c.Name, c })
-		require.ElementsMatch(t, []string{"clean-init", "chain-init", "new-init", "genesis-init", "addrbook-init", "config-merge", "version-check"}, lo.Keys(initConts))
+		require.ElementsMatch(t, []string{"clean-init", "chain-init", "new-init", "genesis-init", "addrbook-init", "config-merge"}, lo.Keys(initConts))
 		require.Equal(t, "foo:latest", initConts["chain-init"].Image)
 	})
 
@@ -730,10 +729,10 @@ gaiad start --home /home/operator/cosmos`
 		require.NoError(t, err)
 
 		containers := lo.SliceToMap(pod0.Spec.Containers, func(c corev1.Container) (string, corev1.Container) { return c.Name, c })
-		require.ElementsMatch(t, []string{"node", "new-sidecar", "healthcheck", "version-check-interval"}, lo.Keys(containers))
+		require.ElementsMatch(t, []string{"node", "new-sidecar", "healthcheck", "version-reader-interval", "version-check-interval"}, lo.Keys(containers))
 
 		initContainers := lo.SliceToMap(pod0.Spec.InitContainers, func(c corev1.Container) (string, corev1.Container) { return c.Name, c })
-		require.ElementsMatch(t, []string{"chain-init", "new-init", "genesis-init", "addrbook-init", "config-merge", "version-check", "clean-init"}, lo.Keys(initContainers))
+		require.ElementsMatch(t, []string{"chain-init", "new-init", "genesis-init", "addrbook-init", "config-merge", "version-reader", "version-check", "clean-init"}, lo.Keys(initContainers))
 
 		require.Equal(t, "osmosis-0", pod0.Name)
 
@@ -933,7 +932,7 @@ func TestTenantPodTokenIsolation(t *testing.T) {
 
 	assertNoToken := func(container corev1.Container) {
 		for _, mount := range container.VolumeMounts {
-			require.NotEqual(t, volTenantAPI, mount.Name, container.Name)
+			require.NotEqual(t, volVersionAPI, mount.Name, container.Name)
 		}
 	}
 	assertNoToken(pod.Spec.Containers[0]) // untrusted chain binary
@@ -947,7 +946,7 @@ func TestTenantPodTokenIsolation(t *testing.T) {
 	}
 	for _, initContainer := range pod.Spec.InitContainers {
 		if initContainer.Name == "version-check" {
-			require.Contains(t, initContainer.VolumeMounts, tenantAPIVolumeMount())
+			require.Contains(t, initContainer.VolumeMounts, versionAPIVolumeMount())
 		} else {
 			assertNoToken(initContainer)
 		}
@@ -955,9 +954,10 @@ func TestTenantPodTokenIsolation(t *testing.T) {
 			require.Equal(t, tenantInfraToolImage, initContainer.Image)
 		}
 	}
-	require.Contains(t, pod.Spec.Containers[2].VolumeMounts, tenantAPIVolumeMount())
+	assertNoToken(pod.Spec.Containers[2])
+	require.Contains(t, pod.Spec.Containers[3].VolumeMounts, versionAPIVolumeMount())
 
-	volume, ok := lo.Find(pod.Spec.Volumes, func(volume corev1.Volume) bool { return volume.Name == volTenantAPI })
+	volume, ok := lo.Find(pod.Spec.Volumes, func(volume corev1.Volume) bool { return volume.Name == volVersionAPI })
 	require.True(t, ok)
 	require.NotNil(t, volume.Projected)
 	require.Len(t, volume.Projected.Sources, 3)
@@ -1107,6 +1107,47 @@ func TestRepoFromImageRef(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require.Equal(t, tt.want, RepoFromImageRef(tt.image))
+		})
+	}
+}
+
+func TestVersionMountBoundaries(t *testing.T) {
+	for _, kind := range []string{cosmosv1.CosmosFullNodeController, cosmosv1.CanaryCosmosFullNodeKind, cosmosv1.TenantCosmosFullNodeKind} {
+		t.Run(kind, func(t *testing.T) {
+			t.Setenv("OPERATOR_KIND", kind)
+			cr := defaultCRD()
+			build := func() *corev1.Pod {
+				pod, err := NewPodBuilder(&cr).WithOrdinal(0).Build()
+				require.NoError(t, err)
+				require.Equal(t, ptr(false), pod.Spec.AutomountServiceAccountToken)
+				return pod
+			}
+			plain := build()
+			for _, v := range plain.Spec.Volumes {
+				require.Nil(t, v.Projected)
+			}
+			cr.Spec.ChainSpec.Versions = []cosmosv1.ChainVersion{{Image: "test:v1"}}
+			cr.Spec.ChainSpec.DatabaseBackend = ptr("pebbledb")
+			pod := build()
+			for _, containers := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+				var modes []string
+				for _, c := range containers {
+					mounts := lo.SliceToMap(c.VolumeMounts, func(m corev1.VolumeMount) (string, bool) { return m.Name, m.ReadOnly })
+					switch c.Name {
+					case "version-reader", "version-reader-interval":
+						require.Equal(t, map[string]bool{volHeight: false, volChainHome: false}, mounts)
+						require.Contains(t, c.Command, "pebbledb")
+						modes = append(modes, c.Command[2])
+					case "version-check", "version-check-interval":
+						require.Equal(t, map[string]bool{volHeight: true, volVersionAPI: true}, mounts)
+						modes = append(modes, c.Command[2])
+					default:
+						require.NotContains(t, mounts, volVersionAPI, c.Name)
+						require.NotContains(t, mounts, volHeight, c.Name)
+					}
+				}
+				require.Equal(t, []string{"read", "update"}, modes)
+			}
 		})
 	}
 }

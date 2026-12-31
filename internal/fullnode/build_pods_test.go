@@ -264,7 +264,7 @@ func TestBuildPodsInjectedImagePins(t *testing.T) {
 		},
 		Spec: cosmosv1.FullNodeSpec{
 			Replicas:    1,
-			ChainSpec:   cosmosv1.ChainSpec{Network: "devnet"},
+			ChainSpec:   cosmosv1.ChainSpec{Network: "devnet", Versions: []cosmosv1.ChainVersion{{Image: "busybox:latest"}}},
 			PodTemplate: cosmosv1.PodSpec{Image: "busybox:latest"},
 			InjectedImages: &cosmosv1.InjectedImagesSpec{
 				Operator:     &opPin,

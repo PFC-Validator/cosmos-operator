@@ -275,7 +275,7 @@ func TestPVCAutoScaler_SignalPVCResize(t *testing.T) {
 			return errors.New("boom")
 		}))
 		usage := []PVCDiskUsage{
-			{Name: "pvc-0", PercentUsed: usedSpacePercentage},
+			{Name: "pvc-0", PercentUsed: usedSpacePercentage, Capacity: resource.MustParse("100Gi")},
 		}
 		_, err := scaler.SignalPVCResize(ctx, &crd, lo.Shuffle(usage))
 

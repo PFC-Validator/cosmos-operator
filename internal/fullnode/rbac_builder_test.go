@@ -14,6 +14,7 @@ func TestBuildRBAC(t *testing.T) {
 	t.Run("build rbac", func(t *testing.T) {
 		crd := defaultCRD()
 		crd.Spec.Replicas = 3
+		crd.Spec.Ordinals.Start = 2
 		crd.Name = "hub"
 		crd.Namespace = "test"
 		crd.Spec.ChainSpec.Network = "testnet"
@@ -59,19 +60,22 @@ func TestBuildRBAC(t *testing.T) {
 
 		require.Equal(t, []rbacv1.PolicyRule{
 			{
-				APIGroups: []string{""}, // core API group
-				Resources: []string{"namespaces", "pods"},
-				Verbs:     []string{"get", "list"},
+				APIGroups:     []string{"cosmos.strange.love"},
+				Resources:     []string{"cosmosfullnodes"},
+				ResourceNames: []string{"hub"},
+				Verbs:         []string{"get"},
 			},
 			{
-				APIGroups: []string{"cosmos.strange.love"},
-				Resources: []string{"cosmosfullnodes"},
-				Verbs:     []string{"get"},
+				APIGroups:     []string{"cosmos.strange.love"},
+				Resources:     []string{"cosmosfullnodes/status"},
+				ResourceNames: []string{"hub"},
+				Verbs:         []string{"patch"},
 			},
 			{
-				APIGroups: []string{"cosmos.strange.love"},
-				Resources: []string{"cosmosfullnodes/status"},
-				Verbs:     []string{"patch"},
+				APIGroups:     []string{""},
+				Resources:     []string{"pods"},
+				ResourceNames: []string{"hub-2", "hub-3", "hub-4"},
+				Verbs:         []string{"get"},
 			},
 		}, role.Rules)
 
@@ -99,4 +103,16 @@ func TestBuildRBAC(t *testing.T) {
 
 		require.Equal(t, rb.RoleRef.Name, "hub-vc-r")
 	})
+}
+
+func TestBuildCanaryRoleWithoutReplicas(t *testing.T) {
+	t.Setenv("OPERATOR_KIND", "CanaryCosmosFullNode")
+	crd := defaultCRD()
+	role := BuildRoles(&crd)[0].Object()
+	require.Len(t, role.Rules, 2)
+	require.Equal(t, []string{"canarycosmosfullnodes"}, role.Rules[0].Resources)
+	require.Equal(t, []string{"canarycosmosfullnodes/status"}, role.Rules[1].Resources)
+	for _, rule := range role.Rules {
+		require.Equal(t, []string{crd.Name}, rule.ResourceNames)
+	}
 }

@@ -51,6 +51,7 @@ spec:
         # zero to stop node Pods while Retain keeps existing PVCs.
         - name: TENANT_ALLOW_PAUSE
           value: "false"
+        # Account prefix. The CR must select <prefix>-<cr-name>.
         - name: TENANT_SERVICE_ACCOUNT
           value: tenant-cosmos-node
         - name: TENANT_STORAGE_CLASS

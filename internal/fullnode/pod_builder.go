@@ -50,11 +50,6 @@ func NewPodBuilder(crd *cosmosv1.CosmosFullNode) PodBuilder {
 		probes              = podReadinessProbes(crd)
 	)
 
-	versionCheckCmd := []string{"/manager", "versioncheck", "-d"}
-	if crd.Spec.ChainSpec.DatabaseBackend != nil {
-		versionCheckCmd = append(versionCheckCmd, "-b", *crd.Spec.ChainSpec.DatabaseBackend)
-	}
-
 	pod := corev1.Pod{
 		TypeMeta: metav1.TypeMeta{
 			Kind:       "Pod",
@@ -112,25 +107,6 @@ func NewPodBuilder(crd *cosmosv1.CosmosFullNode) PodBuilder {
 				},
 			},
 		},
-	}
-
-	if len(crd.Spec.ChainSpec.Versions) > 0 {
-		// version check sidecar, runs on inverval in case the instance is halting for upgrade.
-		pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{
-			Name:    "version-check-interval",
-			Image:   resolveOperatorImage(crd),
-			Command: versionCheckCmd,
-			Resources: corev1.ResourceRequirements{
-				Requests: corev1.ResourceList{
-					corev1.ResourceCPU:    resource.MustParse("5m"),
-					corev1.ResourceMemory: resource.MustParse("16Mi"),
-				},
-			},
-			Env:             envVars(crd),
-			ImagePullPolicy: tpl.ImagePullPolicy,
-			WorkingDir:      workDir,
-			SecurityContext: &corev1.SecurityContext{},
-		})
 	}
 
 	preserveMergeInto(pod.Labels, tpl.Metadata.Labels)
@@ -253,12 +229,13 @@ func hardenTenantContainers(pod *corev1.Pod) {
 }
 
 const (
-	volChainHome = "vol-chain-home" // Stores live chain data and config files.
-	volTmp       = "vol-tmp"        // Stores temporary config files for manipulation later.
-	volConfig    = "vol-config"     // Overlay items from ConfigMap.
-	volNodeKey   = "vol-node-key"   // Node key (p2p identity) projected from a Secret.
-	volSystemTmp = "vol-system-tmp" // Necessary for statesync or else you may see the error: ERR State sync failed err="failed to create chunk queue: unable to create temp dir for state sync chunks: stat /tmp: no such file or directory" module=statesync
-	volTenantAPI = "vol-tenant-kube-api"
+	volChainHome  = "vol-chain-home" // Stores live chain data and config files.
+	volTmp        = "vol-tmp"        // Stores temporary config files for manipulation later.
+	volConfig     = "vol-config"     // Overlay items from ConfigMap.
+	volNodeKey    = "vol-node-key"   // Node key (p2p identity) projected from a Secret.
+	volSystemTmp  = "vol-system-tmp" // Necessary for statesync or else you may see the error: ERR State sync failed err="failed to create chunk queue: unable to create temp dir for state sync chunks: stat /tmp: no such file or directory" module=statesync
+	volVersionAPI = "vol-version-kube-api"
+	volHeight     = "vol-version-height"
 )
 
 // WithOrdinal updates adds name and other metadata to the pod using "ordinal" which is the pod's
@@ -328,15 +305,9 @@ func (b PodBuilder) WithOrdinal(ordinal int32) PodBuilder {
 			},
 		},
 	}
-	if cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
-		// The untrusted chain container must not receive the runtime
-		// ServiceAccount token. Only the operator-owned version-check
-		// containers need it to read the CR and patch upgrade height.
-		pod.Spec.AutomountServiceAccountToken = ptr(false)
-		pod.Spec.Volumes = append(pod.Spec.Volumes, tenantAPIVolume())
-	}
+	pod.Spec.AutomountServiceAccountToken = ptr(false)
 
-	// Mounts required by all containers.
+	// Mounts for the chain and its bootstrap steps.
 	mounts := []corev1.VolumeMount{
 		{Name: volChainHome, MountPath: ChainHomeDir(b.crd)},
 		{Name: volSystemTmp, MountPath: systemTmpDir},
@@ -348,9 +319,6 @@ func (b PodBuilder) WithOrdinal(ordinal int32) PodBuilder {
 			{Name: volConfig, MountPath: tmpConfigDir},
 			{Name: volNodeKey, MountPath: nodeKeyDir},
 		}...)
-		if pod.Spec.InitContainers[i].Name == "version-check" && cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
-			pod.Spec.InitContainers[i].VolumeMounts = append(pod.Spec.InitContainers[i].VolumeMounts, tenantAPIVolumeMount())
-		}
 	}
 
 	// At this point, guaranteed to have at least 2 containers.
@@ -359,20 +327,53 @@ func (b PodBuilder) WithOrdinal(ordinal int32) PodBuilder {
 		// The healthcheck sidecar needs access to the home directory so it can read disk usage.
 		{Name: volChainHome, MountPath: ChainHomeDir(b.crd), ReadOnly: true},
 	}
-	if len(pod.Spec.Containers) > 2 {
-		pod.Spec.Containers[2].VolumeMounts = mounts
-		if pod.Spec.Containers[2].Name == "version-check-interval" && cosmosv1.ManagedFullNodeKind() == cosmosv1.TenantCosmosFullNodeKind {
-			pod.Spec.Containers[2].VolumeMounts = append(pod.Spec.Containers[2].VolumeMounts, tenantAPIVolumeMount())
-		}
+	if len(b.crd.Spec.ChainSpec.Versions) > 0 {
+		pod.Spec.Volumes = append(pod.Spec.Volumes, versionAPIVolume(), corev1.Volume{
+			Name: volHeight, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		})
+		pod.Spec.InitContainers = append(pod.Spec.InitContainers, versionContainers(b.crd, false)...)
+		pod.Spec.Containers = append(pod.Spec.Containers, versionContainers(b.crd, true)...)
 	}
 
 	b.pod = pod
 	return b
 }
 
-func tenantAPIVolume() corev1.Volume {
+// The updater has no chain or scratch mounts. The reader has no API
+// projection. Their only shared volume carries the next block height.
+func versionContainers(crd *cosmosv1.CosmosFullNode, daemon bool) []corev1.Container {
+	helper := func(name, mode string) corev1.Container {
+		command := []string{"/manager", "versioncheck", mode}
+		if daemon {
+			name += "-interval"
+			command = append(command, "--daemon")
+		}
+		return corev1.Container{
+			Name:            name,
+			Command:         command,
+			Image:           resolveOperatorImage(crd),
+			ImagePullPolicy: crd.Spec.PodTemplate.ImagePullPolicy,
+			Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("5m"),
+				corev1.ResourceMemory: resource.MustParse("16Mi"),
+			}},
+			VolumeMounts: []corev1.VolumeMount{{Name: volHeight, MountPath: "/run/height", ReadOnly: mode == "update"}},
+		}
+	}
+	reader := helper("version-reader", "read")
+	if backend := crd.Spec.ChainSpec.DatabaseBackend; backend != nil {
+		reader.Command = append(reader.Command, "--backend", *backend)
+	}
+	reader.Env = envVars(crd)
+	reader.VolumeMounts = append(reader.VolumeMounts, corev1.VolumeMount{Name: volChainHome, MountPath: ChainHomeDir(crd)})
+	updater := helper("version-check", "update")
+	updater.VolumeMounts = append(updater.VolumeMounts, versionAPIVolumeMount())
+	return []corev1.Container{reader, updater}
+}
+
+func versionAPIVolume() corev1.Volume {
 	return corev1.Volume{
-		Name: volTenantAPI,
+		Name: volVersionAPI,
 		VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
 			DefaultMode: ptr(int32(0440)),
 			Sources: []corev1.VolumeProjection{
@@ -399,9 +400,9 @@ func tenantAPIVolume() corev1.Volume {
 	}
 }
 
-func tenantAPIVolumeMount() corev1.VolumeMount {
+func versionAPIVolumeMount() corev1.VolumeMount {
 	return corev1.VolumeMount{
-		Name:      volTenantAPI,
+		Name:      volVersionAPI,
 		MountPath: "/var/run/secrets/kubernetes.io/serviceaccount",
 		ReadOnly:  true,
 	}
@@ -747,32 +748,6 @@ fi
 			WorkingDir:      workDir,
 		})
 	}
-
-	versionCheckCmd := []string{"/manager", "versioncheck"}
-	if crd.Spec.ChainSpec.DatabaseBackend != nil {
-		versionCheckCmd = append(versionCheckCmd, "-b", *crd.Spec.ChainSpec.DatabaseBackend)
-	}
-
-	// Append version check after snapshot download, if applicable.
-	// That way the version check will be after the database is initialized.
-	// This initContainer will update the crd status with the current height for the pod,
-	// And then panic if the image version is not correct for the current height.
-	// After the status is patched, the pod will be restarted with the correct image.
-	required = append(required, corev1.Container{
-		Name:    "version-check",
-		Image:   resolveOperatorImage(crd),
-		Command: versionCheckCmd,
-		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{
-				corev1.ResourceCPU:    resource.MustParse("5m"),
-				corev1.ResourceMemory: resource.MustParse("16Mi"),
-			},
-		},
-		Env:             env,
-		ImagePullPolicy: tpl.ImagePullPolicy,
-		WorkingDir:      workDir,
-		SecurityContext: &corev1.SecurityContext{},
-	})
 
 	return required, nil
 }

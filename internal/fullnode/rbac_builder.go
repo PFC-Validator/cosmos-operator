@@ -9,11 +9,6 @@ import (
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// vcCRDResource is the CRD resource the per-chain version-check ServiceAccount
-// may read and patch status on. Alternate-kind operators must grant the
-// matching resource or the version-check pod's CR get is forbidden.
-var vcCRDResource = cosmosv1.ManagedFullNodeResource()
-
 func serviceAccountName(crd *cosmosv1.CosmosFullNode) string {
 	if crd.Spec.ServiceAccountName != "" {
 		return crd.Spec.ServiceAccountName
@@ -56,10 +51,9 @@ func BuildServiceAccounts(crd *cosmosv1.CosmosFullNode) []diff.Resource[*corev1.
 	return diffSa
 }
 
-// BuildRoles returns a list of role bindings given the crd.
-//
-// Creates a single role binding for the version check.
+// BuildRoles grants the version checker access only to the full node it manages.
 func BuildRoles(crd *cosmosv1.CosmosFullNode) []diff.Resource[*rbacv1.Role] {
+	vcCRDResource := cosmosv1.ManagedFullNodeResource()
 	diffCr := make([]diff.Resource[*rbacv1.Role], 1)
 	cr := rbacv1.Role{
 		TypeMeta: v1.TypeMeta{
@@ -72,21 +66,33 @@ func BuildRoles(crd *cosmosv1.CosmosFullNode) []diff.Resource[*rbacv1.Role] {
 		},
 		Rules: []rbacv1.PolicyRule{
 			{
-				APIGroups: []string{""}, // core API group
-				Resources: []string{"namespaces", "pods"},
-				Verbs:     []string{"get", "list"},
+				APIGroups:     []string{"cosmos.strange.love"},
+				Resources:     []string{vcCRDResource},
+				ResourceNames: []string{crd.Name},
+				Verbs:         []string{"get"},
 			},
 			{
-				APIGroups: []string{"cosmos.strange.love"},
-				Resources: []string{vcCRDResource},
-				Verbs:     []string{"get"},
-			},
-			{
-				APIGroups: []string{"cosmos.strange.love"},
-				Resources: []string{vcCRDResource + "/status"},
-				Verbs:     []string{"patch"},
+				APIGroups:     []string{"cosmos.strange.love"},
+				Resources:     []string{vcCRDResource + "/status"},
+				ResourceNames: []string{crd.Name},
+				Verbs:         []string{"patch"},
 			},
 		},
+	}
+
+	// An empty resourceNames list grants access to every Pod. Omit the
+	// rule entirely when there are no replicas.
+	var podNames []string
+	for i := range crd.Spec.Replicas {
+		podNames = append(podNames, instanceName(crd, crd.Spec.Ordinals.Start+i))
+	}
+	if len(podNames) > 0 {
+		cr.Rules = append(cr.Rules, rbacv1.PolicyRule{
+			APIGroups:     []string{""},
+			Resources:     []string{"pods"},
+			ResourceNames: podNames,
+			Verbs:         []string{"get"},
+		})
 	}
 
 	cr.Labels = defaultLabels(crd, kube.ComponentLabel, "vc")

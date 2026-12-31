@@ -35,8 +35,9 @@ storage auto-scaling, and self-healing.
   pod updates. Standard and canary managers honor this opt-in for template-only changes while
   preserving chain image rollouts, upgrade delays, scaling and eviction recovery. Retry stale
   versioned companion images even after the main pod has been replaced.
-- Node pods disable automatic token mounting. A short-lived API token is projected only into the
-  operator-owned version-check containers; the untrusted chain binary receives no Kubernetes token.
+- The platform provisions one node ServiceAccount, Role and RoleBinding per CR. Use
+  `<TENANT_SERVICE_ACCOUNT>-<cr-name>` and exact Pod and CR names in the Role. See
+  `config/tenant/README.md` before upgrading an existing shared account.
 - A platform may optionally allow digest-verified snapshot restores from exact URL prefixes. Tenant
   scripts remain forbidden. External identity Secrets may carry a validated signing high-water state;
   the operator refuses same-H/R/S conflicts and never rolls back a newer on-volume state.
@@ -83,6 +84,11 @@ Branch `codex/cosmos-operator-v0.25.1-manifest` (safety copy: `backup-bryanlabs-
 - `config/` — CRD bases, manager Deployment, RBAC, samples. `docs/` — architecture + runbooks.
 
 ## Build & deploy
+- Generated main node Pods disable token automount in all modes. For versioned nodes,
+  `versioncheck read` accesses chain data and `versioncheck update` alone gets an API token.
+  They share only the height volume. Coordinate any `spec.injectedImages.operator` pins
+  and operator image repo overrides with the manager rollout so both commands are available.
+- Keep Docker actions in the image publishing workflow pinned to commit SHAs.
 - `Dockerfile` builds the manager with Go 1.27.4, CGO and the `pebbledb` tag, then copies it
   into a `scratch` image. The build sets `internal/version` via ldflags.
   `local.Dockerfile` uses the same Go version for the native-architecture build with RocksDB and PebbleDB.

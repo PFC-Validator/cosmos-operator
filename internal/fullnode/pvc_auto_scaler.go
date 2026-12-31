@@ -61,29 +61,17 @@ func (scaler PVCAutoScaler) SignalPVCResize(ctx context.Context, crd *cosmosv1.C
 			continue
 		}
 
-		newSize, err := scaler.calcNextCapacity(pvc.Capacity, spec.IncreaseQuantity)
+		newSize, err := nextPVCCapacity(pvc.Capacity, spec)
 		if err != nil {
 			joinedErr = errors.Join(joinedErr, err)
 			continue
 		}
 
-		if status != nil {
-			if pvcStatus, ok := status[pvc.Name]; ok && pvcStatus.RequestedSize.Value() == newSize.Value() {
-				// already requested
-				continue
-			}
+		if newSize.Cmp(pvc.Capacity) <= 0 {
+			continue
 		}
-
-		if max := spec.MaxSize; !max.IsZero() {
-			if pvc.Capacity.Cmp(max) >= 0 {
-				// already at max size
-				continue
-			}
-
-			if newSize.Cmp(max) >= 0 {
-				// Cap new size to the max size
-				newSize = max
-			}
+		if pending := status[pvc.Name]; pending != nil && pending.RequestedSize.Equal(newSize) {
+			continue
 		}
 
 		patches[pvc.Name] = &cosmosv1.PVCAutoScaleStatus{
@@ -107,7 +95,19 @@ func (scaler PVCAutoScaler) SignalPVCResize(ctx context.Context, crd *cosmosv1.C
 	}))
 }
 
-func (scaler PVCAutoScaler) calcNextCapacity(current resource.Quantity, increase string) (resource.Quantity, error) {
+// nextPVCCapacity is shared by the status writer and the PVC reconciler.
+func nextPVCCapacity(current resource.Quantity, spec *cosmosv1.PVCAutoScaleSpec) (resource.Quantity, error) {
+	next, err := calcNextCapacity(current, spec.IncreaseQuantity)
+	if err != nil {
+		return resource.Quantity{}, err
+	}
+	if max := spec.MaxSize; !max.IsZero() && next.Cmp(max) > 0 {
+		return max.DeepCopy(), nil
+	}
+	return next, nil
+}
+
+func calcNextCapacity(current resource.Quantity, increase string) (resource.Quantity, error) {
 	var (
 		merr     error
 		quantity resource.Quantity

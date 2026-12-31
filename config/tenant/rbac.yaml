@@ -45,12 +45,12 @@ subjects:
 - kind: ServiceAccount
   name: cosmos-operator-tenant
 ---
-# Node pods use this pre-provisioned identity. The tenant CR must name it, and
-# the manager never creates or modifies this Role or RoleBinding.
+# Render this trio once per CR. Replace the account suffix and the CR and
+# Pod names below. Never combine grants from different CRs on one account.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: tenant-cosmos-node
+  name: tenant-cosmos-node-replace-with-cr-name
 automountServiceAccountToken: false
 imagePullSecrets:
 - name: tenant-cosmos-registry
@@ -58,26 +58,29 @@ imagePullSecrets:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: tenant-cosmos-node
+  name: tenant-cosmos-node-replace-with-cr-name
 rules:
 - apiGroups: [""]
   resources: ["pods"]
+  resourceNames: ["replace-with-exact-pod-name"]
   verbs: ["get"]
 - apiGroups: ["cosmos.strange.love"]
   resources: ["tenantcosmosfullnodes"]
+  resourceNames: ["replace-with-cr-name"]
   verbs: ["get"]
 - apiGroups: ["cosmos.strange.love"]
   resources: ["tenantcosmosfullnodes/status"]
+  resourceNames: ["replace-with-cr-name"]
   verbs: ["patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: tenant-cosmos-node
+  name: tenant-cosmos-node-replace-with-cr-name
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: tenant-cosmos-node
+  name: tenant-cosmos-node-replace-with-cr-name
 subjects:
 - kind: ServiceAccount
-  name: tenant-cosmos-node
+  name: tenant-cosmos-node-replace-with-cr-name
