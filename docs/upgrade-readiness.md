@@ -27,12 +27,16 @@ The `Reachable` and `None` probe strategies skip the sidecar readiness probe.
 ## Scheduled replacements
 
 The annotation also changes how the controller rolls out a new chain version.
-This decision is independent of probe results and block age. The controller
-uses each pod's recorded height to select the desired entry in
-`spec.chain.versions`. If a pod still runs an earlier entry's image, the
-controller treats it as halted. After any configured `upgradeDelaySeconds`,
-it can replace all such pods in one pass, even if RPC is reachable and the
-count exceeds `maxUnavailable`. This can restart every replica together.
+For an upgrade at height H, a reachable old-image pod can bypass
+`maxUnavailable` only when its recorded next height is H, its synced RPC
+sample reports H−1, and the block was already older than the configured
+limit when sampled. Samples older than 15 seconds cannot establish a halt.
+A missing block timestamp or a chain advancing past H keeps the normal
+budget. Allow for clock skew when choosing the threshold.
+
+After any configured `upgradeDelaySeconds`, all confirmed halted replicas
+can restart together. The existing recovery path for unreachable nodes
+continues to apply separately.
 
 An in-place patch to a running version and an explicit instance image override
 do not qualify for this exception. A stale block alone never triggers deletion.

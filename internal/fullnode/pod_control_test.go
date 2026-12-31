@@ -388,7 +388,6 @@ func TestPodControl_Reconcile(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, requeue)
 		require.Equal(t, 2, mClient.DeleteCount)
-
 	})
 
 	t.Run("rollout version upgrade rolling", func(t *testing.T) {
@@ -613,15 +612,17 @@ func TestPodControl_Reconcile(t *testing.T) {
 
 		// Every pod answers RPC but is stopped at the upgrade height on the old image.
 		syncInfo := make(map[string]*cosmosv1.SyncInfoPodStatus)
+		times := map[string]time.Time{}
 		for _, pod := range existing {
+			times[pod.Name] = time.Now().Add(-2 * time.Minute)
 			crd.Status.Height[pod.Name] = 100
 			syncInfo[pod.Name] = &cosmosv1.SyncInfoPodStatus{
-				Height: ptr(uint64(100)),
+				Height: ptr(uint64(99)), Timestamp: metav1.Now(),
 				InSync: ptr(true),
 			}
 		}
 
-		control := NewPodControl(mClient, nil)
+		control := NewPodControl(mClient, nil).WithBlockTimes(times)
 
 		requeue, err := control.Reconcile(ctx, nopReporter, &crd, nil, syncInfo)
 		require.NoError(t, err)
@@ -1455,10 +1456,10 @@ func TestHaltedUpgradeCompanionsWaitForDelay(t *testing.T) {
 			m := newMockPodClient(existing)
 			crd.Status.Height = map[string]uint64{"hub-0": 100, "hub-1": 100}
 			syncInfo := map[string]*cosmosv1.SyncInfoPodStatus{
-				"hub-0": {Height: ptr(uint64(99)), InSync: ptr(true)},
-				"hub-1": {Height: ptr(uint64(99)), InSync: ptr(true)},
+				"hub-0": {Height: ptr(uint64(99)), InSync: ptr(true), Timestamp: metav1.Now()},
+				"hub-1": {Height: ptr(uint64(99)), InSync: ptr(true), Timestamp: metav1.Now()},
 			}
-			requeue, err := NewPodControl(m, nil).Reconcile(t.Context(), nopReporter, &crd, nil, syncInfo)
+			requeue, err := NewPodControl(m, nil).WithBlockTimes(map[string]time.Time{"hub-0": time.Now().Add(-2 * time.Minute), "hub-1": time.Now().Add(-2 * time.Minute)}).Reconcile(t.Context(), nopReporter, &crd, nil, syncInfo)
 			require.NoError(t, err)
 			require.Equal(t, !elapsed, requeue)
 			if elapsed {
@@ -1469,4 +1470,29 @@ func TestHaltedUpgradeCompanionsWaitForDelay(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAdvancingReplicasRespectBudget(t *testing.T) {
+	c := defaultCRD()
+	c.Name = "hub"
+	c.Namespace = "test"
+	c.Spec.Replicas = 5
+	c.Annotations = map[string]string{maxBlockAgeAnnotation: "60s"}
+	c.Spec.RolloutStrategy.MaxUnavailable = ptr(intstr.FromInt(1))
+	c.Spec.ChainSpec.Versions = []cosmosv1.ChainVersion{{Image: "old"}, {UpgradeHeight: 100, Image: "new"}}
+	old, err := BuildPods(&c, nil)
+	require.NoError(t, err)
+	m := newMockPodClient(diff.New(nil, old).Creates())
+	c.Status.Height = map[string]uint64{}
+	status := map[string]*cosmosv1.SyncInfoPodStatus{}
+	times := map[string]time.Time{}
+	for i := 0; i < 5; i++ {
+		n := fmt.Sprintf("hub-%d", i)
+		c.Status.Height[n] = 120
+		times[n] = time.Now().Add(-time.Second)
+		status[n] = &cosmosv1.SyncInfoPodStatus{Height: ptr(uint64(122)), InSync: ptr(true), Timestamp: metav1.Now()}
+	}
+	_, err = NewPodControl(m, nil).WithBlockTimes(times).Reconcile(t.Context(), nopReporter, &c, nil, status)
+	require.NoError(t, err)
+	require.Equal(t, 1, m.DeleteCount)
 }

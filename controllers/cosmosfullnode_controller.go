@@ -197,7 +197,7 @@ func (r *CosmosFullNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}
 
-	syncInfo = fullnode.SyncInfoStatus(ctx, crd, r.cacheController)
+	syncInfo, blockTimes := fullnode.SyncInfoStatus(ctx, crd, r.cacheController)
 
 	errs := &kube.ReconcileErrors{}
 
@@ -253,7 +253,7 @@ func (r *CosmosFullNodeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// Reconcile pods.
-	podRequeue, err := r.podControl.Reconcile(ctx, reporter, crd, configCksums, syncInfo)
+	podRequeue, err := r.podControl.WithBlockTimes(blockTimes).Reconcile(ctx, reporter, crd, configCksums, syncInfo)
 	if err != nil {
 		errs.Append(err)
 	}

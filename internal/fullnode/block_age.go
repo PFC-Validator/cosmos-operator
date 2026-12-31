@@ -40,13 +40,9 @@ func healthCheckCmd(crd *cosmosv1.CosmosFullNode) []string {
 	return cmd
 }
 
-// haltedForUpgrade reports whether the pod runs a chain image from an earlier entry in spec.chain.versions than its
-// height calls for. Such a node has stopped at the upgrade height and can neither serve current state nor advance
-// until it restarts on the new image, so holding it back under maxUnavailable only lengthens the outage.
-//
-// status.height is recorded as latest_block_height + 1 by the controller (the block entering consensus). A node
-// halted at upgrade height H has committed H-1, so only the +1 makes height >= H select the new entry here.
-func haltedForUpgrade(crd *cosmosv1.CosmosFullNode, pod *corev1.Pod) bool {
+// scheduledUpgrade identifies an image transition for the delay gate.
+// Image history alone cannot establish a halt.
+func scheduledUpgrade(crd *cosmosv1.CosmosFullNode, pod *corev1.Pod) bool {
 	versions := crd.Spec.ChainSpec.Versions
 	if len(versions) == 0 || len(pod.Spec.Containers) == 0 {
 		return false
@@ -76,6 +72,30 @@ func haltedForUpgrade(crd *cosmosv1.CosmosFullNode, pod *corev1.Pod) bool {
 	}
 	for _, v := range versions[:current] {
 		if v.Image == image {
+			return true
+		}
+	}
+	return false
+}
+
+// The controller stores the height entering consensus. A halt at H leaves
+// CometBFT at H-1. Require the same boundary from a recent RPC sample and
+// measure block age at collection time so a frozen cache cannot prove a halt.
+func stalledAtBoundary(crd *cosmosv1.CosmosFullNode, name string, info *cosmosv1.SyncInfoPodStatus, blockTime time.Time, limit time.Duration, now time.Time) bool {
+	if info == nil || info.Error != nil || info.Height == nil || *info.Height == 0 || info.InSync == nil || !*info.InSync || blockTime.IsZero() || limit <= 0 {
+		return false
+	}
+	// The status collector polls every five seconds.
+	age := now.Sub(info.Timestamp.Time)
+	if age < 0 || age > 15*time.Second || info.Timestamp.Sub(blockTime) <= limit {
+		return false
+	}
+	height := crd.Status.Height[name]
+	if height == 0 || *info.Height != height-1 {
+		return false
+	}
+	for _, v := range crd.Spec.ChainSpec.Versions {
+		if v.UpgradeHeight == height {
 			return true
 		}
 	}

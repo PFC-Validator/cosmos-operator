@@ -51,7 +51,7 @@ func TestHealthCheckCmd(t *testing.T) {
 	require.Equal(t, []string{"/manager", "healthcheck", "--rpc-host", "http://localhost:26657", "--max-block-age", "1m0s"}, healthCheckCmd(&crd))
 }
 
-func TestHaltedForUpgrade(t *testing.T) {
+func TestScheduledUpgrade(t *testing.T) {
 	t.Parallel()
 
 	newCRD := func(height uint64) *cosmosv1.CosmosFullNode {
@@ -73,41 +73,66 @@ func TestHaltedForUpgrade(t *testing.T) {
 	}
 
 	t.Run("old image at upgrade height", func(t *testing.T) {
-		require.True(t, haltedForUpgrade(newCRD(200), pod("gaia:v28")))
+		require.True(t, scheduledUpgrade(newCRD(200), pod("gaia:v28")))
 	})
 
 	t.Run("image two versions behind", func(t *testing.T) {
-		require.True(t, haltedForUpgrade(newCRD(200), pod("gaia:v27")))
+		require.True(t, scheduledUpgrade(newCRD(200), pod("gaia:v27")))
 	})
 
 	t.Run("running the image its height calls for", func(t *testing.T) {
-		require.False(t, haltedForUpgrade(newCRD(150), pod("gaia:v28")))
+		require.False(t, scheduledUpgrade(newCRD(150), pod("gaia:v28")))
 	})
 
 	t.Run("below the next upgrade height", func(t *testing.T) {
-		require.False(t, haltedForUpgrade(newCRD(199), pod("gaia:v28")))
+		require.False(t, scheduledUpgrade(newCRD(199), pod("gaia:v28")))
 	})
 
 	t.Run("image replaced in place for the current range", func(t *testing.T) {
 		// A patch release swapped into the active entry is a normal rolling update, not a halt.
-		require.False(t, haltedForUpgrade(newCRD(150), pod("gaia:v28-old-patch")))
+		require.False(t, scheduledUpgrade(newCRD(150), pod("gaia:v28-old-patch")))
 	})
 
 	t.Run("no recorded height", func(t *testing.T) {
 		crd := newCRD(200)
 		crd.Status.Height = nil
-		require.False(t, haltedForUpgrade(crd, pod("gaia:v28")))
+		require.False(t, scheduledUpgrade(crd, pod("gaia:v28")))
 	})
 
 	t.Run("instance image override", func(t *testing.T) {
 		crd := newCRD(200)
 		crd.Spec.InstanceOverrides = map[string]cosmosv1.InstanceOverridesSpec{"hub-0": {Image: "gaia:custom"}}
-		require.False(t, haltedForUpgrade(crd, pod("gaia:v28")))
+		require.False(t, scheduledUpgrade(crd, pod("gaia:v28")))
 	})
 
 	t.Run("no versions", func(t *testing.T) {
 		crd := defaultCRD()
 		crd.Status.Height = map[string]uint64{"hub-0": 200}
-		require.False(t, haltedForUpgrade(&crd, pod("gaia:v28")))
+		require.False(t, scheduledUpgrade(&crd, pod("gaia:v28")))
 	})
+}
+
+func TestStalledAtBoundary(t *testing.T) {
+	now := time.Now()
+	crd := defaultCRD()
+	crd.Status.Height = map[string]uint64{"hub-0": 100}
+	crd.Spec.ChainSpec.Versions = []cosmosv1.ChainVersion{{Image: "old"}, {UpgradeHeight: 100, Image: "new"}}
+	for _, tt := range []struct {
+		name           string
+		height         uint64
+		sampled, block time.Time
+		want           bool
+	}{
+		{"halt", 99, now, now.Add(-2 * time.Minute), true},
+		{"fresh", 99, now, now.Add(-time.Second), false},
+		{"missing timestamp", 99, now, time.Time{}, false},
+		{"old sample", 99, now.Add(-time.Minute), now.Add(-3 * time.Minute), false},
+		{"advanced", 100, now, now.Add(-2 * time.Minute), false},
+		{"behind", 98, now, now.Add(-2 * time.Minute), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			info := &cosmosv1.SyncInfoPodStatus{Timestamp: metav1.NewTime(tt.sampled), InSync: ptr(true), Height: &tt.height}
+			require.Equal(t, tt.want, stalledAtBoundary(&crd, "hub-0", info, tt.block, time.Minute, now))
+		})
+	}
 }

@@ -31,9 +31,17 @@ type CacheInvalidator interface {
 
 // PodControl reconciles pods for a CosmosFullNode.
 type PodControl struct {
+	blockTimes       map[string]time.Time
 	client           Client
 	cacheInvalidator CacheInvalidator
 	computeRollout   func(maxUnavail *intstr.IntOrString, desired, ready int) int
+}
+
+// WithBlockTimes scopes the block timestamps to one reconcile without mutating
+// the shared controller or persisting observations in the CR.
+func (pc PodControl) WithBlockTimes(times map[string]time.Time) PodControl {
+	pc.blockTimes = times
+	return pc
 }
 
 // NewPodControl returns a valid PodControl.
@@ -247,7 +255,7 @@ func (pc PodControl) Reconcile(
 		}
 
 		totalMainPodsToUpdate := len(mainPodsToUpdate)
-		replaceHalted := maxBlockAge(crd) > 0
+		ageLimit := maxBlockAge(crd)
 
 		// Process main pods and track sync status
 		for _, existing := range pods.Items {
@@ -277,9 +285,10 @@ func (pc PodControl) Reconcile(
 					if existing.Spec.Containers[0].Image != update.Spec.Containers[0].Image {
 						// Version upgrade pending: honor any configured upgrade delay
 						// before this pod may be deleted on either path below.
-						halted := replaceHalted && haltedForUpgrade(crd, &existing)
+						scheduled := ageLimit > 0 && scheduledUpgrade(crd, &existing)
+						halted := scheduled && stalledAtBoundary(crd, podName, syncInfo[podName], pc.blockTimes[podName], ageLimit, time.Now())
 						height := heightOf(syncInfo, podName)
-						if halted {
+						if scheduled {
 							// Use the same persisted height that selected the new image.
 							// RPC may already be down or still report a pre-upgrade height.
 							height = ptr(crd.Status.Height[podName])
