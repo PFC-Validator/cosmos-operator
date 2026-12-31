@@ -70,7 +70,9 @@ write or automatic merge is performed.
 
 A cancellation, new height or changed release mapping retires an untouched
 open bot PR. Check human-edited PRs and already merged schedules manually.
-If a PR is closed by a reviewer, its branch identity is suppressed on future
-polls. If creating a branch succeeded but opening the PR failed, inspect
+If the same plan returns, the watcher reopens its own retired PR only when
+the closing actor, retirement marker and original head still match. Review
+the timing again because the PR retains its original estimate. Human closures
+and merges stay closed. Missing branches and ambiguous bot closures raise errors. If creating a branch succeeded but opening the PR failed, inspect
 the existing branch and open the PR manually or remove the unused branch
 after checking it. The watcher never force-pushes.

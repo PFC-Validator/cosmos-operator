@@ -56,6 +56,7 @@ func (g repository) api(ctx context.Context, method, path string, body, out any)
 type pull struct {
 	Number      int
 	Body, State string
+	MergedAt    *time.Time `json:"merged_at"`
 	User        struct{ Login string }
 	Head        struct {
 		Ref, SHA string
@@ -76,6 +77,40 @@ func branch(c config, m release) string {
 }
 
 func marker(head string) string { return "<!-- upgrade-watch " + head + " -->" }
+
+const retired = "<!-- upgrade-watch: retired -->"
+
+// restore distinguishes an automatic retirement from a reviewer closing a PR.
+// An edited head or missing branch must go back to a maintainer for review.
+func (g repository) restore(ctx context.Context, pr pull) error {
+	if pr.State != "closed" || pr.MergedAt != nil {
+		return nil
+	}
+	var issue struct {
+		ClosedBy struct{ Login string } `json:"closed_by"`
+	}
+	if err := g.api(ctx, "GET", fmt.Sprintf("/issues/%d", pr.Number), nil, &issue); err != nil {
+		return err
+	}
+	if issue.ClosedBy.Login == "" {
+		return fmt.Errorf("cannot verify who closed upgrade PR #%d", pr.Number)
+	}
+	if issue.ClosedBy.Login != g.bot {
+		return nil
+	}
+	body, ok := strings.CutSuffix(pr.Body, "\n"+retired)
+	if !ok || !strings.HasPrefix(body, marker(pr.Head.SHA)+"\n") {
+		return fmt.Errorf("plan reinstated but bot-closed PR #%d has changed or lacks a retirement marker; review manually", pr.Number)
+	}
+	var ref struct{ Object struct{ SHA string } }
+	if err := g.api(ctx, "GET", "/git/ref/heads/"+pr.Head.Ref, nil, &ref); err != nil {
+		return fmt.Errorf("check retired PR #%d branch before restoring: %w", pr.Number, err)
+	}
+	if ref.Object.SHA != pr.Head.SHA {
+		return fmt.Errorf("retired PR #%d branch changed; review manually", pr.Number)
+	}
+	return g.api(ctx, "PATCH", fmt.Sprintf("/pulls/%d", pr.Number), fields{"state": "open", "body": body}, nil)
+}
 
 // retire closes only untouched proposals from this bot for this exact target.
 // A canceled plan can never undo a change that a human already merged.
@@ -100,7 +135,7 @@ func (g repository) retire(ctx context.Context, c config, p *watch.Plan, m *rele
 		}
 	}
 	for _, pr := range stale {
-		if err := g.api(ctx, "PATCH", fmt.Sprintf("/pulls/%d", pr.Number), fields{"state": "closed"}, nil); err != nil {
+		if err := g.api(ctx, "PATCH", fmt.Sprintf("/pulls/%d", pr.Number), fields{"state": "closed", "body": strings.TrimSuffix(pr.Body, "\n"+retired) + "\n" + retired}, nil); err != nil {
 			return err
 		}
 	}
@@ -121,8 +156,7 @@ func (g repository) propose(ctx context.Context, c config, m release, image stri
 		if pr.Head.Repo.FullName != g.name || pr.User.Login != g.bot || pr.Head.Ref != ref {
 			return errors.New("unexpected owner of upgrade branch")
 		}
-		// Respect human closures and merges. Never reopen a rejected proposal.
-		return nil
+		return g.restore(ctx, pr)
 	}
 	var base struct {
 		SHA    string

@@ -139,3 +139,73 @@ func TestPrebuildAndGuards(t *testing.T) {
 	require.ErrorContains(t, r.poll(t.Context()), "freshness")
 	require.Equal(t, 2, builds)
 }
+
+func TestReinstatedPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name, actor     string
+		changed, merged bool
+		want            string
+	}{
+		{"bot retirement", "example[bot]", false, false, "open"},
+		{"reviewer closure", "reviewer", false, false, "closed"},
+		{"edited branch", "example[bot]", true, false, "closed"},
+		{"merged", "example[bot]", false, true, "closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var p pull
+			r, obs := fixture(t, func(route string, b fields) any {
+				switch route {
+				case "GET /pulls":
+					if p.State == "open" {
+						return []pull{p}
+					}
+					return []pull{}
+				case "GET /pulls?head":
+					return []pull{p}
+				case "PATCH /pulls/10":
+					p.State = b["state"].(string)
+					p.Body = b["body"].(string)
+					return p
+				case "GET /issues/10":
+					return fields{"closed_by": fields{"login": tc.actor}}
+				case "GET /git/ref/heads/" + p.Head.Ref:
+					head := p.Head.SHA
+					if tc.changed {
+						head = strings.Repeat("e", 40)
+					}
+					return fields{"object": fields{"sha": head}}
+				default:
+					t.Fatalf("unexpected %s", route)
+					return nil
+				}
+			})
+			p.Number = 10
+			p.State = "open"
+			p.Head.Ref = branch(r.cfg, r.cfg.Releases[0])
+			p.Head.Repo.FullName = r.repo.name
+			p.Head.SHA = strings.Repeat("a", 40)
+			p.User.Login = r.repo.bot
+			initial := marker(p.Head.SHA) + "\nreview"
+			p.Body = initial
+			plan := obs.Plan
+			obs.Plan = nil
+			require.NoError(t, r.poll(t.Context()))
+			require.Equal(t, "closed", p.State)
+			if tc.merged {
+				p.MergedAt = &obs.BlockTime
+			}
+			obs.Plan = plan
+			err := r.poll(t.Context())
+			if tc.changed {
+				require.ErrorContains(t, err, "branch changed")
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.want, p.State)
+			if p.State == "open" {
+				require.Equal(t, initial, p.Body)
+				require.NoError(t, r.poll(t.Context()))
+			}
+		})
+	}
+}
