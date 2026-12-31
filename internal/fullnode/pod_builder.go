@@ -872,7 +872,7 @@ func buildAdditionalPod(
 			Labels:      labels,
 			Annotations: make(map[string]string),
 		},
-		Spec: podSpec.PodSpec,
+		Spec: *podSpec.PodSpec.DeepCopy(),
 	}
 
 	if podSpec.PreferSameNode {

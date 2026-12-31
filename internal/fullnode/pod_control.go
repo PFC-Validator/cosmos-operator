@@ -224,7 +224,7 @@ func (pc PodControl) Reconcile(
 	hold := updatesHeld(crd)
 	if hold {
 		pending := len(diffedUpdates)
-		diffedUpdates = chainImageUpdates(pods.Items, diffedUpdates)
+		diffedUpdates = chainImageUpdates(crd, pods.Items, diffedUpdates)
 		if held := pending - len(diffedUpdates); held > 0 {
 			// Info, not Debug: a held rollout is a deliberate drift from the spec and the only
 			// signal an operator has that template changes are waiting on the annotation.
@@ -338,9 +338,11 @@ func (pc PodControl) Reconcile(
 			ready = rpcReachablePods
 		}
 
-		// Held companions left here are waiting for their main pod (e.g. upgrade delay).
+		// While held, only interrupted companion upgrades may remain here.
 		if hold {
-			clear(additionalPodsToUpdate)
+			for _, main := range mainPodsToUpdate {
+				delete(additionalPodsToUpdate, main.Name)
+			}
 		}
 		// Delete additional pods that need to be updated for non-version reasons
 		for _, pods := range additionalPodsToUpdate {

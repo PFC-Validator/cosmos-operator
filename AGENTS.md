@@ -33,7 +33,8 @@ storage auto-scaling, and self-healing.
   rollout compatibility.
 - The tenant manager ignores `cosmos.bryanlabs.net/hold-updates` so tenants cannot defer platform
   pod updates. Standard and canary managers honor this opt-in for template-only changes while
-  preserving chain image rollouts, upgrade delays, scaling and eviction recovery.
+  preserving chain image rollouts, upgrade delays, scaling and eviction recovery. Retry stale
+  versioned companion images even after the main pod has been replaced.
 - Node pods disable automatic token mounting. A short-lived API token is projected only into the
   operator-owned version-check containers; the untrusted chain binary receives no Kubernetes token.
 - A platform may optionally allow digest-verified snapshot restores from exact URL prefixes. Tenant

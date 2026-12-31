@@ -388,7 +388,6 @@ func TestPodControl_Reconcile(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, requeue)
 		require.Equal(t, 2, mClient.DeleteCount)
-
 	})
 
 	t.Run("rollout version upgrade rolling", func(t *testing.T) {

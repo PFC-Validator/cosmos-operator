@@ -28,6 +28,9 @@ metadata:
     cosmos.bryanlabs.net/hold-updates: "true"
 ```
 
+If the main pod is already upgraded but a companion still has an older image,
+the operator retries the image change specified by the active chain version.
+
 The hold defers **all template-only replacements**, including changes to resources,
 helper images, configuration checksums and additional pods. A chain image change
 still rolls the replica and its changed companion pods, subject to the configured
