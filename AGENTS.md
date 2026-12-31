@@ -23,9 +23,9 @@ storage auto-scaling, and self-healing.
   mitigation, run by `SelfHealingReconciler`.
 
 ## Maintenance branch compatibility rollout
-- For one normal fullnode with fixed-size storage, set manager variables
-  `SPLIT_HELPER_TARGET` (namespace/name) and `SPLIT_HELPER_IMAGE` (digest-pinned
-  helper supporting versioncheck read and update). This opts that node into direct
+- For normal fullnodes with fixed-size storage, set manager variables
+  `SPLIT_HELPER_TARGET` (comma-separated exact namespace/name pairs, no spaces) and `SPLIT_HELPER_IMAGE` (digest-pinned
+  helper supporting versioncheck read and update). This opts those nodes into direct
   HTTP polling and ignores status-driven storage growth. Leave both unset elsewhere.
 - To trial one Pod, set the fullnode annotation `cosmos.strange.love/split-helper-canary`
   to its exact name while retaining the existing injected operator pin. After verifying
