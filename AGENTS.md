@@ -108,3 +108,11 @@ Branch `codex/cosmos-operator-v0.25.1-manifest` (safety copy: `backup-bryanlabs-
 ## Keep current
 When you change CRDs, controllers, the fork's port/image customizations, or the build, update this
 file in the same change.
+
+## Upgrade watcher
+
+- `cmd/upgrade-watch` runs outside the manager. See [the runbook](docs/upgrade-watch.md).
+- Keep the manager and chain pods free of GitHub credentials. Only a reviewed release
+  mapping may choose a source commit. Only an active plan may initiate a GitOps PR.
+- Use plan height H unchanged. The controller and version checker already select the next block.
+- The upgrade watcher selects a reviewed Heighliner catalog entry with `chain`; chain IDs and endpoints remain explicit per network.
