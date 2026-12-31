@@ -27,9 +27,10 @@ storage auto-scaling, and self-healing.
   `SPLIT_HELPER_TARGET` (comma-separated exact namespace/name pairs, no spaces) and `SPLIT_HELPER_IMAGE` (digest-pinned
   helper supporting versioncheck read and update). This opts those nodes into direct
   HTTP polling and ignores status-driven storage growth. Leave both unset elsewhere.
-- To trial one Pod, set the fullnode annotation `cosmos.strange.love/split-helper-canary`
-  to its exact name while retaining the existing injected operator pin. After verifying
-  sync, remove that annotation and set `spec.injectedImages.operator` to the configured
+- To trial selected Pods, set the fullnode annotation `cosmos.strange.love/split-helper-canary`
+  to a comma-separated list of exact Pod names (no spaces), retaining the existing pin.
+  Add one Pod at a time and verify sync and signing after each change. For the last
+  replica, remove that annotation and set `spec.injectedImages.operator` to the configured
   image. This narrows the version Role and projects credentials only into updaters.
 - For rollback, restore the old CR pin and clear the annotation before reverting the
   manager. This compatibility manager itself still supplies the legacy helper CLI.
